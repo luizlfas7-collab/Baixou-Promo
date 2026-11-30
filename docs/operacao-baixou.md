@@ -546,3 +546,62 @@ dentro: nossa credencial, nossos escopos, nossa aplicação. **A evidência que
 decidiu veio de procurar se mais alguém tinha quebrado no mesmo dia.** Quando o
 sintoma é de política de plataforma, a primeira pergunta deveria ser "só eu?",
 e ela custa uma busca.
+
+## 27 a 30/11: a Black Friday hipotecou a semana seguinte
+
+O canal publicou **27 posts em 27/11** (Black Friday) e depois ficou **~55 horas
+mudo** — último post 27/11 21:39, próximo só em 30/11 de madrugada. Voltou
+sozinho.
+
+### A suspeita número um era minha, e os dados me inocentaram
+
+O coletor foi publicado em 27/11 às 18:05, poucas horas antes da queda. A
+coincidência era forte demais para ignorar, então medi antes e depois:
+
+| | antes (96 rodadas) | depois (123 rodadas) |
+|---|---|---|
+| enfileirados | **38** | **1** |
+| nota máxima média | **86,8** | **86,9** |
+| sem vantagem de preço | 47,6% | 55,2% |
+
+**A nota máxima média não se moveu.** Se o deploy tivesse quebrado a pontuação,
+esse número teria mudado. O que explodiu foi `sem_vantagem_de_preco` — recusa
+que acontece **antes** da pontuação e é calculada pelo banco, não pelo código
+publicado.
+
+Descartados também: histórico ralo (~70 leituras por oferta por dia, estáveis),
+fila (pendente 0), worker (verificado publicando), quarentena (nenhuma).
+
+### O mecanismo real, e ele tem duas pernas
+
+**Perna 1 — o mercado.** Preço mediano das ofertas da Shopee contra a
+referência de 10 dias:
+
+| dia | preço vs. referência | itens com 15%+ de queda |
+|---|---|---|
+| 19–25/11 | 99,9 a 101,6% | 0 a 3 |
+| 26/11 | 99,3% | 15 |
+| **27/11 (Black Friday)** | **97,4%** | **21** |
+| 28/11 | 100,6% | 7 |
+| 29/11 | **101,5%** | 4 |
+
+Depois da Black Friday os preços voltaram, e ficaram **mais caros que a
+referência** — 101,5%, o topo da janela.
+
+**Perna 2, e é a que ninguém tinha visto: `aprovacao_descanso_item_segundos`
+= 604800, ou seja SETE DIAS.** A Black Friday aprovou 38 itens num dia, contra
+~8 num dia normal. Esses 38 — exatamente os que tinham vantagem de preço real —
+entraram todos em descanso **ao mesmo tempo, por uma semana**.
+
+As duas pernas juntas: o estoque de candidatos foi drenado pelo descanso e não
+reposto pelo mercado. Nenhuma das duas sozinha explica zero; juntas, explicam.
+
+### A lição
+
+**Um dia de rajada hipoteca a semana seguinte.** O descanso de 7 dias existe
+para o canal não repetir produto, e isso está certo. O defeito é que o custo
+dele é proporcional à rajada: quanto melhor o dia, maior o buraco depois.
+
+Nenhum alarme errou — `sem_publicacao`, `entrega:shopee` e `degradada` abriram
+e fecharam sozinhos no momento certo. O que faltou foi alguém ter previsto que
+o sucesso de um dia produziria o silêncio da semana.
