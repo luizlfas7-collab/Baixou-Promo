@@ -55,14 +55,50 @@ pg_cron + pg_net). Sem frontend.
 **Mensagem de commit explica o PORQUÊ, com número.** "Corrige bug" não serve.
 O padrão aqui é: o que foi medido, o que isso provou, o que mudou.
 
-## Estado atual (27/11/2026)
+## Estado atual (01/12/2026)
 
-- **Mercado Livre: DESLIGADO.** Em 23/11 17:22 o ML fechou
+- **Mercado Livre: SEM LEITURA, MAS PUBLICANDO.** Em 23/11 17:22 o ML fechou
   `/products/{catálogo}/items` — era o último endpoint com preço de terceiros.
   403 `PA_UNAUTHORIZED_RESULT_FROM_POLICIES`. **Não é da nossa aplicação:** o
   projeto público `Maxwbh/Lista_de_Presentes` quebrou no mesmo dia, mesmo
-  endpoint. 15 endpoints testados, nenhum devolve preço. A fonte foi desligada
-  e **volta sozinha**: `sondar_acesso_ml()` roda a cada 10 min e religa ao ver 200.
+  endpoint. 15 endpoints testados, nenhum devolve preço. **Não existe API
+  oficial de afiliados do ML** (checado 30/11) e as ferramentas de terceiros
+  que prometem isso sequestram o cookie de sessão — recusadas, risco de perder
+  a conta de afiliado.
+
+  **O que caiu foi só a LEITURA de preço.** Desde 30/11 o ML publica pelo
+  caminho manual: a fonte está `habilitada = true` com
+  `coletor_automatico = false`, e `publicar_manual()` monta o post com o preço
+  que o dono leu na página. Volta ao automático sozinha:
+  `sondar_acesso_ml()` roda a cada 10 min e, ao ver 200, religa o
+  `coletor_automatico` **e** o agendamento.
+
+- **`fontes.coletor_automatico` separa duas coisas que eu já confundi.**
+  `habilitada = false` recusa a oferta na porta (`registrar_oferta` devolve
+  `fonte_desligada`). `coletor_automatico = false` só diz que ninguém lê
+  sozinho, e tira a fonte do julgamento da `saude_da_coleta()`. Sem essa
+  separação, uma fonte manual ficaria `cega` para sempre e o vigia gritaria
+  todo ciclo — e **alarme permanentemente aceso é pior que alarme nenhum**.
+
+- **Desligar a fonte NÃO desliga o agendamento. São duas chaves.** Em 27/11 eu
+  virei uma só: pus `fontes.habilitada = false` e deixei o cron
+  `baixou-coletor-ml` (jobid 1) ativo em `*/2 * * * *`. Ele bateu em 403 de
+  dois em dois minutos por sete dias, calado, até 30/11. Agora está
+  `active = false`. Mexer em cron pela API: `cron.alter_job(job_id => N,
+  active => bool)` — `update cron.job` devolve *permission denied for table job*.
+
+- **Amazon: mesmo caminho manual, desde 30/11.** A fonte `amazon_associados`
+  está `habilitada = true` / `coletor_automatico = false`. `amzn.to` já estava
+  na allowlist do worker, então o link do SiteStripe passa sem deploy. **Post
+  de Amazon nunca leva foto** — `publicar_manual()` recusa com
+  `amazon_nao_leva_foto`, por cláusula do Operating Agreement (a imagem não
+  pode ser armazenada nem servida por terceiro, e tanto o Telegram quanto
+  `ofertas.url_imagem` guardariam uma cópia). O carimbo de horário ao lado do
+  preço, que o contrato da Amazon exige, sai em **todo** post manual.
+
+- **Magalu: parado.** Sem API nem feed público encontrado. Falta o dono
+  conferir o portal de parceiros. Quando entrar, precisa de **deploy** do
+  worker: `magazineluiza.onelink.me` não está em `DOMINIOS_DE_AFILIADO`.
 - **Shopee: única fonte ativa.** Oscila entre 40% e 80% da capacidade normal
   (âncora fixa: 2400 itens/hora). Tem entregado 20 a 27 posts/dia.
 - **Aviso de publicidade: `(ANÚNCIO)`** desde 27/11, no ar. Worker v12 e
@@ -75,7 +111,10 @@ O padrão aqui é: o que foi medido, o que isso provou, o que mudou.
   ofertas aprovadas por dia para a rajada. O TTL da aprovação segue 3600s e
   **não se mexe** nele: é a proteção contra publicar preço velho.
 - **Pendente de publicação:** coletor do ML, parado na v19 — sem urgência
-  enquanto a fonte estiver desligada.
+  enquanto não houver leitura.
+- **Descanso do item: 604800s (7 dias).** Foi o que travou o canal por 55h
+  depois da Black Friday: 38 itens aprovados na BF descansando juntos.
+  Recomendei 3 dias; aguardando o número do dono.
 
 ## Onde está escrito o resto
 

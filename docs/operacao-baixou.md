@@ -605,3 +605,166 @@ dele é proporcional à rajada: quanto melhor o dia, maior o buraco depois.
 Nenhum alarme errou — `sem_publicacao`, `entrega:shopee` e `degradada` abriram
 e fecharam sozinhos no momento certo. O que faltou foi alguém ter previsto que
 o sucesso de um dia produziria o silêncio da semana.
+
+---
+
+## 30/11–01/12 — o caminho manual, e o cron que ficou batendo em 403 por 7 dias
+
+### O pedido
+
+> "Meu mano, qual a questão que podemos solucionar referente ao ML? Precisamos
+> voltar com os disparos por lá também."
+
+### A resposta curta
+
+O ML não precisa da API para **publicar**. Precisava dela para **ler preço**.
+São duas coisas, e eu tinha tratado como uma.
+
+O que continuou intacto depois do 403 de 23/11: `meli.la` na
+`DOMINIOS_DE_AFILIADO`, o worker aceitando o link, a fila, o teto por hora, o
+canal. O que faltava era alguém que soubesse o preço — e esse alguém é o dono,
+olhando a página.
+
+### O achado que ninguém pediu
+
+Ao procurar o jobid do coletor para desligá-lo, encontrei isto:
+
+```
+jobid 1  baixou-coletor-ml  */2 * * * *  active = true
+```
+
+Em **27/11** eu "desliguei o ML". O que eu desliguei foi `fontes.habilitada`.
+O **agendamento** continuou ativo: de dois em dois minutos, sete dias,
+~5.000 chamadas, todas recebendo 403. Calado — porque desligar a fonte faz
+`registrar_oferta` recusar a oferta na porta, então nada entrava e nada
+reclamava. A chamada saía igual.
+
+**Lição: desligar a fonte não desliga o agendamento. São duas chaves.** E
+nenhum dos guardas que eu escrevi pegava isso, porque todos eles medem
+*leitura* e *oferta*, e o desperdício não aparece em nenhum dos dois.
+
+Mexer em cron pela API suportada:
+
+```sql
+select cron.alter_job(job_id => 1, active => false);
+```
+
+`update cron.job set active = ...` devolve **permission denied for table job**
+para o papel da migração. Descobri aplicando a migração e tomando o erro.
+
+### A peça que faltava no modelo de dados
+
+Para o ML publicar manual, a fonte tem que estar `habilitada = true` — senão
+`registrar_oferta` devolve `fonte_desligada`. Mas se eu só religasse,
+`saude_da_coleta()` voltaria a julgá-la por leitura, não acharia leitura
+nenhuma, e marcaria `cega` **para sempre**. O vigia gritaria a cada 30
+minutos, para sempre, sobre uma coisa que está funcionando como projetado.
+
+Isso é o defeito que este documento mais combate, na forma inversa: não um
+alarme que nunca dispara, mas um que nunca para. Os dois mentem.
+
+Daí `fontes.coletor_automatico`:
+
+| | `habilitada` | `coletor_automatico` |
+|---|---|---|
+| Shopee | `true` | `true` |
+| ML, hoje | `true` | `false` |
+| ML, até 30/11 | `false` | — |
+| Amazon, hoje | `true` | `false` |
+| Kabum, cupons | `false` | `true` |
+
+`saude_da_coleta()` passou a filtrar `where f.habilitada and f.coletor_automatico`.
+Verificado: `por_fonte` não tem mais a chave `mercado_livre_api_oficial`.
+
+E `sondar_acesso_ml()` teve que mudar de alvo. Ela religava `habilitada`, que
+agora já é `true` o tempo todo — então religar não religaria nada e o ML
+ficaria manual **para sempre, calado**, mesmo depois do ML voltar. Agora ela
+religa `coletor_automatico` e o agendamento, e grava em `erros` se não
+conseguir reativar o cron.
+
+### `publicar_manual()`
+
+Monta o post em SQL e entrega para `registrar_oferta`. **Não é atalho em volta
+das barreiras:** é a mesma porta. Continuam valendo a fila, o descanso de 7
+dias do item, o conteúdo-já-aprovado, o teto por hora do despachante e a
+`validarPayloadTelegram` do worker como última barreira.
+
+Ela **repete** em SQL o que o worker já cobra — domínio de afiliado, link sem
+query, CDN oficial da foto, limite de caracteres, linha de publicidade. Repetir
+é de propósito: a falha aparece ali, com o motivo escrito, em vez de o post
+entrar na fila e morrer na validação do worker sem ninguém ver.
+
+Oito recusas, medidas:
+
+| caso | motivo devolvido |
+|---|---|
+| link com `?` | `link_com_query` |
+| domínio fora da lista | `dominio_fora_da_lista` |
+| URL do produto em vez do encurtado | `dominio_fora_da_lista` |
+| `https://meli.la/` sem código | `link_sem_caminho` |
+| preço zero | `preco_invalido` |
+| preço "de" menor que o de agora | `preco_de_nao_e_maior` |
+| foto fora da CDN | `imagem_fora_da_cdn` |
+| título vazio | `titulo_vazio` |
+
+**A pontuação é 88 fixo, e 88 nunca desceu.** O que muda é quem julga: a nota
+automática mede loja, tração, vantagem e avaliação porque ninguém olhou a
+página; no post manual alguém olhou. Fica marcado em `metadados.origem =
+'manual'` para que análise de nota possa excluir esses registros — foi
+exatamente uma média de `nota_maxima` (86,8 antes / 86,9 depois) que provou que
+o colapso de 27/11 não foi o meu deploy, e eu não vou contaminar essa medição
+com um 88 que não foi medido.
+
+### Como eu testei sem publicar
+
+```sql
+begin;
+select public.publicar_manual(...);
+rollback;
+```
+
+O post é montado inteiro, `registrar_oferta` roda de verdade, devolve
+`enfileirada` com `fila_id` — e o `rollback` desfaz tudo. Conferido em chamada
+separada (porque o efeito não é visível no mesmo `select`): `fila_954` não
+existe, oferta de ensaio não existe, `fila_pendente() = 0`.
+
+Foi esse ensaio que pegou o texto saindo como **"30/11 as 20:47"**, sem acento.
+Um erro de português em cima de uma oferta paga, que teria ido ao ar no
+primeiro disparo. Corrigido em migração própria — a primeira migração já havia
+rodado com `"as"`, e arquivo e livro-caixa têm que contar a mesma história.
+
+### Amazon, de carona
+
+A fonte `amazon_associados` já existia cadastrada e desligada. Mesma situação
+do ML: conta de afiliado sim, credencial de API não (Creators API pede ~10
+vendas qualificadas em 30 dias; PA-API 5.0 descontinuada em 15/05/2026).
+`amzn.to` já estava na allowlist, então o link do SiteStripe passa **sem
+deploy**.
+
+Duas cláusulas do Operating Agreement viraram código:
+
+- **carimbo de horário ao lado do preço** — sai em todo post manual, não só nos
+  da Amazon, porque preço lido à mão é velho para todos;
+- **imagem do produto não pode ser armazenada nem servida por terceiro** —
+  `publicar_manual()` recusa com `amazon_nao_leva_foto`. Mandar `photo` por URL
+  faria o Telegram guardar uma cópia, e `registrar_oferta` guardaria a URL em
+  `ofertas.url_imagem`. Duas cópias que o contrato não permite.
+
+Escrevendo essa regra eu encontrei um defeito meu: `v_host` estava sendo
+reusado para o domínio do link e para o da foto. A regra nova lê o domínio do
+afiliado **depois** desse ponto — leria o valor sobrescrito, e a barreira da
+Amazon nunca dispararia. Separei em `v_host_afiliado`. Medido depois: Amazon
+com foto → `amazon_nao_leva_foto`; Amazon sem foto → `enfileirada`; Shopee com
+foto da CDN → `enfileirada`.
+
+### O que ficou aberto
+
+- **Magalu** — sem API nem feed público. Falta o dono conferir o portal de
+  parceiros. Quando entrar, precisa de **deploy** do worker:
+  `magazineluiza.onelink.me` não está em `DOMINIOS_DE_AFILIADO`.
+- **Descanso de 7 dias** — recomendei 3; aguardando o número do dono.
+- **Nenhum guarda mede desperdício.** Os guardas medem leitura, oferta, fila,
+  erro, disco e acesso. Um cron ativo apontando para uma fonte sem
+  `coletor_automatico` é dinheiro e cota indo embora sem aparecer em nenhum
+  deles. Falta um guarda que compare `cron.job.active` com
+  `fontes.coletor_automatico` e grite na divergência.
