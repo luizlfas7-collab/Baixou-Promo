@@ -768,3 +768,88 @@ foto da CDN → `enfileirada`.
   `coletor_automatico` é dinheiro e cota indo embora sem aparecer em nenhum
   deles. Falta um guarda que compare `cron.job.active` com
   `fontes.coletor_automatico` e grite na divergência.
+
+---
+
+## 01/12 — o alarme falso que eu criei no mesmo dia, e o guarda de desperdício
+
+O boletim das 20:52 de 30/11 trouxe isto:
+
+> FONTE MUDA: `mercado_livre_api_oficial` não publicou nada em 24h, mas vinha
+> entregando 1.0 por dia nos 7 dias anteriores. **Lê e não entrega.**
+
+Mentira em duas camadas. O ML não "lê e não entrega" — ele **não lê nada**, de
+propósito, desde que virou manual poucas horas antes. E não publicar não é
+falha dele: é o dono ainda não ter mandado link e preço.
+
+Eu tirei a fonte manual do julgamento de `saude_da_coleta()` e **esqueci a
+`entrega_por_fonte()`**, que é a função vizinha e lê a mesma tabela. Ou seja:
+criei a coluna `coletor_automatico` exatamente para evitar alarme que não pode
+parar, e no mesmo dia deixei um aceso na porta ao lado.
+
+Corrigido com uma linha: `where f.habilitada and f.coletor_automatico`.
+
+E não cega ninguém. Fonte manual que para de publicar aparece na seção
+**FUNIL** do boletim, que é precisamente a lista de produtos esperando link do
+dono.
+
+### O guarda que faltava
+
+Os sete dias de 403 do cron `baixou-coletor-ml` passaram calados por um motivo
+**estrutural**, não por azar. Os guardas deste projeto medem:
+
+leitura · oferta · fila · erro · disco · acesso
+
+Um cron ativo apontando para uma fonte que não lê é cota e dinheiro indo embora
+**sem passar por nenhum dos seis**. Não havia guarda de *desperdício*.
+
+`agendamento_divergente()` compara as duas chaves que eu confundi em 27/11:
+
+| situação | o que significa |
+|---|---|
+| cron ligado + `coletor_automatico = false` | **desperdício** — o caso de 27/11 |
+| cron desligado + `coletor_automatico = true` | **pior**: a fonte devia ler e ninguém a chama, e `saude_da_coleta` vai chamá-la de `cega` sem dizer que a causa é o cron |
+| fonte habilitada sem linha no mapeamento | o guarda não a cobre, e diz isso em voz alta |
+
+O mapeamento mora em `public.agendamento_da_fonte`, não dentro da função:
+quando Amazon ou Magalu ganharem coletor, um `insert` passa a cobri-las, sem
+migração de função. E a **ausência** de linha também é reportada — guarda que
+esconde o próprio ponto cego é meio guarda.
+
+O texto de cada divergência já traz o comando de correção dentro dele.
+
+### Provado que dispara
+
+Guarda que nunca disparou não é guarda, é decoração. Dentro de uma transação
+com `rollback`, virei a Shopee para manual (cron ligado) e o ML para automático
+(cron desligado). Os dois sentidos gritaram, com o `cron.alter_job` certo no
+texto. Depois do `rollback`, os dois alarmes voltaram a `[]` e o estado real
+ficou intacto.
+
+### Ligado a um canal que me alcança
+
+`agendamento_divergente()` virou a **13ª chave** do `boletim()`
+(`alarme_agendamento`), ao lado de `alarme_entrega` e `ofertas_perdidas`.
+
+Foi para o boletim e **não** para o vigia de 30 min de propósito: desperdício
+queima devagar — o caso de 27/11 foi uma chamada a cada dois minutos, que dói
+em dias, não em minutos. Latência de 12h é aceitável, e o boletim tem a
+propriedade que importa aqui: **ele escreve sempre, mesmo com tudo bem.** O
+vigia é para dinheiro indo embora agora.
+
+As instruções do próprio boletim foram atualizadas junto — senão o próximo
+diria "12 chaves" e eu reinvestigaria o 403 do ML que já está fechado.
+
+### Falso positivo descartado no mesmo boletim
+
+`cota_descoberta.mais_antigo_sem_link` marcava **2026-11-09**, 22 dias, contra
+um limite de 8 que eu mesmo escrevi. Medido antes de reportar: são **4** itens,
+e são exatamente os 4 do funil — guardados de propósito porque já provaram
+vantagem de preço. A reciclagem de 7 dias poupa quem está pronto para link.
+Comportamento correto; a regra dos 8 dias é que era ingênua. Anotado nas
+instruções do boletim para não virar susto a cada 12 horas.
+
+Também investiguei "0 rodadas de descoberta em 24h" e era **minha consulta**
+medindo algo que não existe: `execucoes` só registra `tipo = 'coleta'`. A
+descoberta nunca foi instrumentada ali. Não é falha — mas é um ponto cego real,
+e fica anotado.

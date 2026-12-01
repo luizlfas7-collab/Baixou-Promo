@@ -73,6 +73,21 @@ O padrão aqui é: o que foi medido, o que isso provou, o que mudou.
   `sondar_acesso_ml()` roda a cada 10 min e, ao ver 200, religa o
   `coletor_automatico` **e** o agendamento.
 
+- **Guarda de desperdício: `agendamento_divergente()`** (13ª chave do
+  `boletim()`, `alarme_agendamento`). Compara `cron.job.active` com
+  `fontes.coletor_automatico` nos dois sentidos. Existe porque os outros
+  guardas medem leitura, oferta, fila, erro, disco e acesso — e cron ativo
+  para fonte que não lê não passa por nenhum deles. Mapeamento em
+  `public.agendamento_da_fonte`: **fonte nova com coletor precisa de uma linha
+  lá**, senão o guarda avisa que ela está fora da cobertura.
+
+- **`saude_da_coleta()` e `entrega_por_fonte()` julgam só fonte com
+  `coletor_automatico = true`.** Fonte manual não pode ser chamada de `cega`
+  nem de "lê e não entrega" — ela não lê. Ela aparece no FUNIL. Esqueci a
+  segunda em 30/11 e o boletim mandou um FONTE MUDA falso sobre o ML; corrigido
+  em 01/12. **Se criar mais uma função que julgue fonte, filtrar por essa
+  coluna.**
+
 - **`fontes.coletor_automatico` separa duas coisas que eu já confundi.**
   `habilitada = false` recusa a oferta na porta (`registrar_oferta` devolve
   `fonte_desligada`). `coletor_automatico = false` só diz que ninguém lê
