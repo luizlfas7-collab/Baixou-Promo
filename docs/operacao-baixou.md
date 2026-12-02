@@ -853,3 +853,152 @@ Também investiguei "0 rodadas de descoberta em 24h" e era **minha consulta**
 medindo algo que não existe: `execucoes` só registra `tipo = 'coleta'`. A
 descoberta nunca foi instrumentada ali. Não é falha — mas é um ponto cego real,
 e fica anotado.
+
+---
+
+## 01–02/12 — o token que eu matei, e a janela menor que o cron
+
+### O pedido
+
+> "Vamo resolver logo essa questão do ML, tá ficando chato já essa merda,
+> desenvolve aí cara e faça o que for necessário pra parar esse erro."
+
+Justo. E a primeira coisa que fiz foi parar de explicar e olhar o que a sonda
+estava vendo **hoje**, em vez de repetir a conclusão de 23/11.
+
+### O erro havia mudado, e eu não tinha visto
+
+```
+status 401  unauthorized  "invalid access token"
+```
+
+Não era mais o 403 do PolicyAgent. Era credencial morta. E a cadeia é inteira
+minha:
+
+| quando | o que |
+|---|---|
+| 30/11 16:34 | coletor roda e renova o token (vida útil: **6h**) |
+| 30/11 ~20:45 | **eu** desligo o cron do coletor para parar os 403 |
+| 30/11 20:18 | última rodada do coletor — a última renovação de todas |
+| 30/11 22:34 | o token vence |
+| 01/12 13:30 | a sonda devolve 401 há 15 horas |
+
+**Quem renovava o token era o próprio coletor**, a cada rodada — 377 gerações.
+Não existia cron de renovação. Desligar o coletor desligou a renovação junto, e
+eu não percebi porque o sintoma não é "coleta parada", é credencial morta.
+
+A consequência é pior que perder coleta. `sondar_acesso_ml()` existe para
+avisar quando o ML voltar, e ela manda o token do cofre. Com token vencido ela
+recebe 401 em vez da resposta real — ou seja **nunca mais poderia ver um 200**.
+A volta automática que eu prometi ao dono estava morta, calada.
+
+E o 401 **mascarava o 403**: por 15 horas não havia como saber se o bloqueio do
+ML ainda existia. Renovei na mão (geração 378) e repeti a leitura: 10 itens, 10
+× HTTP 403. O bloqueio é real e segue de pé. Mas a resposta esteve indisponível
+por culpa minha.
+
+### A regra que eu não tinha escrito
+
+Criei o cron `baixou-token-ml` de hora em hora e dei a renovação por resolvida.
+Não estava. `ml_token_adquirir()` só pede renovação quando falta **5 minutos**:
+
+```sql
+v_precisa := ... or v.expira_em <= v_agora + interval '5 minutes';
+```
+
+Isso era certo quando só o coletor de 2 em 2 minutos chamava — a janela de 5
+minutos sempre caía dentro de alguma rodada. Com um cron **horário**, quase
+nunca cai. Minhas rodadas disparavam o coletor, ele respondia "ainda tem tempo"
+e não fazia nada:
+
+| rodada | faltava | renovou? |
+|---|---|---|
+| 14:27 … 17:27 | 5h a 2h | não (certo) |
+| **18:27** | **72 min** | **não** — 72 > 5 |
+| **19:27** | **12 min** | **não** |
+| 19:39 | — | **token morre** |
+| 20:27 | vencido | sim, finalmente |
+
+**48 minutos morto**, e nesse intervalo a sonda cega de novo.
+
+> **A janela de renovação tem que ser MAIOR que o intervalo de quem chama a
+> renovação.** Senão existe um buraco entre duas chamadas onde a credencial
+> vence sem ninguém ter autorização para renová-la.
+
+75 minutos contra um cron de 60: na última rodada antes do vencimento faltam no
+máximo 60, que é menor que 75, então renova sempre antes. Medido:
+`precisa_renovar = true` com 60 minutos restantes. **Se o intervalo do cron
+mudar, esse número muda junto.**
+
+### O alarme que acendia e não apagava
+
+Defeito meu, escrito horas antes, na própria função do conserto. Duas chaves
+diferentes e eu misturei:
+
+```
+public.erros.chave_idempotencia = 'token_ml_vencido'
+public.alertas_enviados.chave   = 'erro:token_vencido'   ← prefixo
+```
+
+`alerta_resolvido('token_ml_vencido')` apaga de `alertas_enviados`, onde a
+chave tem o prefixo — então não encontrava nada e **não fazia nada**. O
+registro em `erros` ficava aberto (alarme de pé por 24h com o token já são),
+e — pior — a linha em `alertas_enviados` ficava, e é ela que deduplica o envio.
+**O próximo vencimento de verdade seria engolido como repetido e o dono não
+receberia aviso nenhum.**
+
+Eu escrevi "alarme que não apaga mente igual a alarme que não acende" no
+comentário da função, enquanto escrevia o defeito.
+
+Conserto: marcar `erros.resolvido_em` **e** apagar a linha de envio com a chave
+certa. O registro não é deletado, só marcado — `ocorrencias` e
+`visto_primeiro_em` ficam para a próxima investigação. Medido depois:
+`resolvido: true`, `erro:token_vencido` fora de `alertas_enviados`,
+`erros_abertos(24)` vazio.
+
+### O vigia funciona — e eu quase o acusei errado
+
+Antes de achar a causa, desconfiei que o vigia estivesse mudo. Fui conferir em
+`alertas_enviados` em vez de supor, e estava errado:
+
+| chave | envios | Telegram |
+|---|---|---|
+| `acesso:mercado_livre_api_oficial` | 20 desde 26/11 | 200 |
+| `degradada:shopee_open_api` | 3 hoje | 200 |
+| `erro:token_vencido` | 1 hoje, 20:43 | 200 |
+
+Está vivo, fala, e o Telegram aceita. O segredo do bot **está** no cofre e
+`vigia_sem_voz` reporta 0 recusas. Também desconfiei do `m.id = 1` do
+`motor_travado()` e conferi: é 1 mesmo, a condição casava. O guarda não falhou.
+Olhar a tabela antes de escrever a conclusão economizou uma acusação falsa.
+
+### Dois defeitos que apareceram no caminho
+
+**A hora de todo alarme de erro estava 3h adiantada, desde 25/11.** A sessão do
+banco roda em UTC e `erros_abertos()`, `acesso_bloqueado()` e `motor_travado()`
+faziam `to_char` sem converter. O dono recebeu hoje, de verdade, "a mais
+recente em 01/12 **23:27**" quando eram **20:27**. Alarme com hora errada manda
+a pessoa procurar no log na hora errada. Corrigido com `at time zone
+'America/Sao_Paulo'`, e não com o `- interval '3 hours'` que o resto do código
+usa: o offset fixo acerta hoje porque o Brasil acabou com o horário de verão em
+2019, mas se voltar, ele passa a mentir metade do ano.
+
+**O "6" fixo no `motor_travado()`.** O alarme de agendamento comparava
+`count(*) filter (where active) < 6`. Eram 6 agendamentos quando escrevi; hoje
+são **8**, e um está desligado de propósito. Com 7 ativos, se **um** cair
+sozinho sobram 6, e `6 < 6` é falso — o alarme fica calado exatamente no caso
+para o qual existe. Número fixo em guarda é dívida: envelhece calado a cada
+coisa que se soma ao sistema. Agora o guarda **calcula** quem deveria estar
+ativo e trata como esperado-desligado só o agendamento de fonte marcada como
+manual.
+
+### O padrão, que já apareceu três vezes esta semana
+
+Desligar a fonte não desligou o cron. Desligar o cron desligou a renovação.
+Criar o cron de renovação não bastou porque a janela era menor que o intervalo.
+Consertar o token acendeu um alarme que não apagava.
+
+**Toda vez que eu mexi em uma peça, a peça vizinha tinha uma dependência que eu
+não tinha escrito em lugar nenhum.** Por isso cada uma dessas dependências
+agora está num comentário dentro da própria função, com o número e o motivo do
+número — não em documentação separada que ninguém lê na hora de mexer.

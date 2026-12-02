@@ -73,6 +73,28 @@ O padrão aqui é: o que foi medido, o que isso provou, o que mudou.
   `sondar_acesso_ml()` roda a cada 10 min e, ao ver 200, religa o
   `coletor_automatico` **e** o agendamento.
 
+- **Janela de renovação > intervalo do cron.** `ml_token_adquirir()` renova o
+  token do ML quando faltam **75 min**; o cron `baixou-token-ml` roda de hora
+  em hora. 75 > 60 de propósito: na última rodada antes de vencer faltam no
+  máximo 60, então renova sempre antes. Era 5 min e o token morreu por 48 min
+  em 01/12. **Se o intervalo do cron mudar, esse número muda junto.**
+
+- **A renovação do token NÃO vive no coletor.** Vivia, e ao desligar o cron do
+  coletor em 30/11 a renovação parou junto: token vencido por 15h e a sonda de
+  acesso recebendo 401 em vez da resposta real — ou seja, incapaz de ver o ML
+  voltar. Hoje é `renovar_token_ml()` em cron próprio.
+
+- **Alarme tem DUAS chaves e elas são diferentes.** `erros.chave_idempotencia`
+  (ex. `token_ml_vencido`) é o registro; `alertas_enviados.chave` (ex.
+  `erro:token_vencido`, **com prefixo**) é o envio e é o que deduplica. Para um
+  alarme apagar de verdade: marcar `erros.resolvido_em` **e** chamar
+  `alerta_resolvido()` com a chave de ENVIO. Só uma das duas não basta — e se
+  a linha de envio ficar, o próximo caso real é engolido como repetido.
+
+- **Nada de número fixo em guarda.** O `motor_travado()` comparava contra `6`
+  agendamentos; hoje são 8 e o alarme ficava calado justamente quando um caía.
+  Guarda conta o que existe, não o que existia.
+
 - **Guarda de desperdício: `agendamento_divergente()`** (13ª chave do
   `boletim()`, `alarme_agendamento`). Compara `cron.job.active` com
   `fontes.coletor_automatico` nos dois sentidos. Existe porque os outros
