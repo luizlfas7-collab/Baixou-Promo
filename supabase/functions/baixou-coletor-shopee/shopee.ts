@@ -77,11 +77,12 @@ export async function buscarPorPalavra(
   secret: string,
   palavra: string,
   limite: number,
+  pagina = 1,
 ): Promise<ProdutoShopee[]> {
   const termo = limparPalavra(palavra)
   if (termo === "") return []
 
-  const query = `{ productOfferV2(keyword: "${termo}", sortType: 2, page: 1, limit: ${limite}) ` +
+  const query = `{ productOfferV2(keyword: "${termo}", sortType: 2, page: ${pagina}, limit: ${limite}) ` +
     `{ nodes { itemId productName priceMin priceMax sales ratingStar imageUrl ` +
     `offerLink productLink commissionRate shopName shopType priceDiscountRate } } }`
 

@@ -48,6 +48,35 @@ const MAX_PALAVRAS_POR_RODADA = 20
 const CODIGOS_QUE_PASSAM_SOZINHOS = new Set(["shopee_10000"])
 const ESPERA_DA_RETENTATIVA_MS = 500
 
+/**
+ * Quantas paginas de resultado a busca percorre, uma por rodada, girando.
+ *
+ * ACHADO de 02/12, e e o limite estrutural do coletor inteiro: em 24 horas o
+ * motor registrou 39.030 visualizacoes e apenas 392 PRODUTOS DISTINTOS -- a
+ * mesma prateleira, cerca de cem vezes por dia. Produtos novos no periodo: 5.
+ *
+ * A causa e que a busca sempre pediu `page: 1`. Vinte palavras fixas vezes a
+ * primeira pagina de cada uma e um catalogo fechado, e dentro de um catalogo
+ * fechado so publica quem baixar de preco: 82% das recusas eram
+ * `sem_vantagem_de_preco`, o que eu li por tres dias como "o mercado esta sem
+ * desconto". Nao estava: a amostra e que era pequena.
+ *
+ * Girando a pagina a cada rodada, o alcance multiplica sem gastar UMA chamada
+ * a mais -- a Shopee cobra por chamada, nao por resultado.
+ *
+ * O PRECO disso e a frequencia de revisita: cada pagina passa a ser relida de
+ * hora em hora em vez de a cada 15 minutos. Isso e aceitavel porque
+ * registrar_oferta compara o preco de agora com QUALQUER observacao anterior
+ * mais cara, nao so com a ultima -- a queda continua sendo detectada, so que
+ * ate uma hora depois. Largura vale mais que frequencia quando so 101 dos 392
+ * produtos mudam de preco por dia.
+ *
+ * 4 paginas porque o cron roda 4 vezes por hora (minutos 7, 23, 37, 53): cada
+ * pagina cai exatamente uma vez por hora. Mudar o cron sem mudar este numero
+ * desalinha a rotacao.
+ */
+const PAGINAS_NA_ROTACAO = 4
+
 function exigirVariavel(nome: string): string {
   const valor = Deno.env.get(nome)
   if (!valor) throw new Error(`Variavel de ambiente ausente: ${nome}`)
@@ -405,11 +434,16 @@ Deno.serve(async (requisicao: Request) => {
     const recusasPorFiltro: Record<string, number> = {}
     let recuperadasNaRetentativa = 0
 
+    // Sem estado guardado: a pagina sai do relogio, em blocos de 15 minutos,
+    // que e o passo do cron. Rodada repetida no mesmo bloco le a mesma pagina,
+    // o que e o certo -- repeticao nao deve pular pedaco do catalogo.
+    const pagina = (Math.floor(Date.now() / (15 * 60 * 1000)) % PAGINAS_NA_ROTACAO) + 1
+
     for (const palavra of filtros.palavras) {
       let produtos: ProdutoShopee[]
 
       try {
-        produtos = await buscarPorPalavra(appId, secret, palavra, filtros.limitePorPalavra)
+        produtos = await buscarPorPalavra(appId, secret, palavra, filtros.limitePorPalavra, pagina)
       } catch (erro) {
         const codigo = erro instanceof ErroShopee ? erro.codigo : "desconhecido"
         const mensagem = erro instanceof Error ? erro.message : String(erro)
@@ -423,7 +457,7 @@ Deno.serve(async (requisicao: Request) => {
         await new Promise((resolver) => setTimeout(resolver, ESPERA_DA_RETENTATIVA_MS))
 
         try {
-          produtos = await buscarPorPalavra(appId, secret, palavra, filtros.limitePorPalavra)
+          produtos = await buscarPorPalavra(appId, secret, palavra, filtros.limitePorPalavra, pagina)
           // A recuperacao vai para METADADOS, nao para `detalhes`: o contador
           // mais abaixo transforma todo `detalhe.etapa` em `falha_<etapa>`, e
           // uma palavra recuperada apareceria como falha no boletim -- o
@@ -533,6 +567,9 @@ Deno.serve(async (requisicao: Request) => {
     // retentativa e peso morto e sai; se vier alto, cada unidade e um pedaco
     // do catalogo que a gente teria perdido.
     metadadosFinais.recuperadas_na_retentativa = recuperadasNaRetentativa
+    // Qual pagina esta rodada varreu. Sem isto, "vistos caiu" nao se distingue
+    // de "esta pagina tem menos produto", e a rotacao viraria ruido no alarme.
+    metadadosFinais.pagina = pagina
     // Vazio quando a rodada foi limpa; com conteudo, e a primeira coisa a ler.
     if (Object.keys(codigosDeFalha).length > 0) {
       metadadosFinais.codigos_de_falha = codigosDeFalha
