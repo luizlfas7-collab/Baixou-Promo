@@ -23,6 +23,31 @@ const LIMITE_CORPO_BYTES = 2048
  */
 const MAX_PALAVRAS_POR_RODADA = 20
 
+/**
+ * Codigos que PASSAM SOZINHOS, e so esses se repete.
+ *
+ * `10000` e o "System Error" da Shopee, e ele nao e raro. MEDIDO em 02/12,
+ * hora a hora: entre 16 e 52 das 80 palavras morriam com esse codigo, e
+ * `itens_vistos` caia na mesma proporcao -- 1.920 itens na hora de 16 falhas,
+ * 840 na hora de 52. Falha de busca e shopee_10000 sao o MESMO numero, hora
+ * apos hora, 1 para 1.
+ *
+ * Sem retentativa, a palavra que falha leva junto o pedaco do catalogo dela
+ * naquela rodada. Com metade das palavras morrendo, varriamos metade da loja --
+ * e e essa a explicacao de o canal ter caido de 20-27 para 5 posts por dia,
+ * nao "o mercado sem desconto".
+ *
+ * NAO se repete credencial, assinatura nem limite de taxa: esses nao se curam
+ * com insistencia e ainda gastam cota. Repetir o que nao passa e tao ruim
+ * quanto nao repetir o que passa.
+ *
+ * O CODIGO E `shopee_10000`, com prefixo, nao `10000`: shopee.ts monta o
+ * codigo como `shopee_${ext.code}`. Escrito sem o prefixo, o Set nunca casa e
+ * a retentativa nunca dispara -- defeito que quase foi ao ar em 02/12.
+ */
+const CODIGOS_QUE_PASSAM_SOZINHOS = new Set(["shopee_10000"])
+const ESPERA_DA_RETENTATIVA_MS = 500
+
 function exigirVariavel(nome: string): string {
   const valor = Deno.env.get(nome)
   if (!valor) throw new Error(`Variavel de ambiente ausente: ${nome}`)
@@ -378,6 +403,7 @@ Deno.serve(async (requisicao: Request) => {
     }
 
     const recusasPorFiltro: Record<string, number> = {}
+    let recuperadasNaRetentativa = 0
 
     for (const palavra of filtros.palavras) {
       let produtos: ProdutoShopee[]
@@ -387,9 +413,29 @@ Deno.serve(async (requisicao: Request) => {
       } catch (erro) {
         const codigo = erro instanceof ErroShopee ? erro.codigo : "desconhecido"
         const mensagem = erro instanceof Error ? erro.message : String(erro)
-        resumo.falhas += 1
-        resumo.detalhes.push({ palavra, etapa: "buscar", codigo, erro: mensagem })
-        continue
+
+        if (!CODIGOS_QUE_PASSAM_SOZINHOS.has(codigo)) {
+          resumo.falhas += 1
+          resumo.detalhes.push({ palavra, etapa: "buscar", codigo, erro: mensagem })
+          continue
+        }
+
+        await new Promise((resolver) => setTimeout(resolver, ESPERA_DA_RETENTATIVA_MS))
+
+        try {
+          produtos = await buscarPorPalavra(appId, secret, palavra, filtros.limitePorPalavra)
+          // A recuperacao vai para METADADOS, nao para `detalhes`: o contador
+          // mais abaixo transforma todo `detalhe.etapa` em `falha_<etapa>`, e
+          // uma palavra recuperada apareceria como falha no boletim -- o
+          // conserto mentindo sobre si mesmo.
+          recuperadasNaRetentativa += 1
+        } catch (erroDeNovo) {
+          const codigoDeNovo = erroDeNovo instanceof ErroShopee ? erroDeNovo.codigo : "desconhecido"
+          const mensagemDeNovo = erroDeNovo instanceof Error ? erroDeNovo.message : String(erroDeNovo)
+          resumo.falhas += 1
+          resumo.detalhes.push({ palavra, etapa: "buscar", codigo: codigoDeNovo, erro: mensagemDeNovo })
+          continue
+        }
       }
 
       for (const produto of produtos) {
@@ -482,6 +528,11 @@ Deno.serve(async (requisicao: Request) => {
     // problema do alarme. Medicao que o proprio diagnostico altera nao serve.
     metadadosFinais.ensaio = ensaio
     metadadosFinais.recusas_por_nota = recusasPorNota
+    // Quantas palavras a retentativa salvou nesta rodada. Numero proprio, para
+    // dar para medir se o conserto vale o que custa: se vier sempre 0, a
+    // retentativa e peso morto e sai; se vier alto, cada unidade e um pedaco
+    // do catalogo que a gente teria perdido.
+    metadadosFinais.recuperadas_na_retentativa = recuperadasNaRetentativa
     // Vazio quando a rodada foi limpa; com conteudo, e a primeira coisa a ler.
     if (Object.keys(codigosDeFalha).length > 0) {
       metadadosFinais.codigos_de_falha = codigosDeFalha

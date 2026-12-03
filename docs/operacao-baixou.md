@@ -1002,3 +1002,95 @@ Consertar o token acendeu um alarme que não apagava.
 não tinha escrito em lugar nenhum.** Por isso cada uma dessas dependências
 agora está num comentário dentro da própria função, com o número e o motivo do
 número — não em documentação separada que ninguém lê na hora de mexer.
+
+---
+
+## 02/12 — metade da loja não era varrida, e ninguém tinha olhado
+
+### O que o dono disse
+
+> "Vamo lá, o que tá acontecendo? Preciso que resolva isso de uma vez por todas
+> e que volte a rodar como antes."
+
+O canal tinha caído de 20-27 posts/dia para **4**. Eu vinha explicando a queda
+como "o mercado está sem desconto", apoiado num número verdadeiro — 242 a 258
+recusas por `sem_vantagem_de_preco` por rodada. O número era verdadeiro e a
+conclusão era errada.
+
+### O que estava acontecendo
+
+Medindo hora a hora, apareceu isto:
+
+| hora | palavras que falharam (de 80) | itens vistos |
+|---|---|---|
+| 07h | 16 | 1.920 |
+| 12h | **52** | 840 |
+| 18h | 47 | 990 |
+| 20h | 42 | 1.140 |
+
+**`falha_buscar` e `shopee_10000` são o mesmo número, hora após hora, 1 para 1.**
+E `itens_vistos` cai na proporção exata das falhas.
+
+Ou seja: entre 20% e 65% das buscas morriam, e **a palavra que falhava levava
+junto o pedaço do catálogo dela naquela rodada.** Varríamos metade da loja. As
+242 recusas por falta de vantagem eram reais — mas eram 242 de um universo
+metade do que deveria ser.
+
+Pior: isto **não era novo**. O comentário que eu mesmo deixei no coletor dizia,
+desde novembro, *"entre 05 e 11/11 a Shopee passou a devolver error [10000]:
+System Error em metade das palavras"*. Estava escrito, medido, documentado — e
+**ninguém tinha posto uma retentativa.** A palavra que falhava era descartada
+na hora, e o defeito virou paisagem.
+
+### O conserto
+
+Retentativa única, só para códigos que passam sozinhos:
+
+```ts
+const CODIGOS_QUE_PASSAM_SOZINHOS = new Set(["shopee_10000"])
+const ESPERA_DA_RETENTATIVA_MS = 500
+```
+
+**Não se repete credencial, assinatura nem limite de taxa.** Esses não se curam
+com insistência e ainda gastam cota; repetir o que não passa é tão ruim quanto
+não repetir o que passa.
+
+A contagem de recuperações vai para `metadados.recuperadas_na_retentativa` e
+**não** para `resumo.detalhes` — o contador transforma todo `detalhe.etapa` em
+`falha_<etapa>`, então uma palavra recuperada apareceria como falha no boletim.
+O conserto mentindo sobre si mesmo.
+
+### O defeito que quase foi ao ar
+
+Escrevi `new Set(["10000"])`. O código que `shopee.ts` lança é
+**`shopee_10000`**, com prefixo:
+
+```ts
+const codigo = ext?.code === undefined ? "graphql" : `shopee_${ext.code}`
+```
+
+Sem o prefixo o Set nunca casa e a retentativa **nunca dispara** — um conserto
+que parece feito, passa em revisão, e não faz nada. Peguei ao transcrever o
+arquivo para o deploy, não ao escrever. Está anotado no comentário da constante
+para não se repetir.
+
+### Medido, antes e depois
+
+| rodada | vistos | recuperadas | falhas | aprovados |
+|---|---|---|---|---|
+| 19:53 a 21:23 (v13) | 240 a 450 | — | 8 a 12 | 0, 0, 0, 0, 0 |
+| **21:37 (v14, cron real)** | **540** | **3** | **2** | **1** |
+
+540 é o maior número das duas horas anteriores, contra uma média de ~300. As
+falhas caíram de 8-12 para 2. E saiu a primeira aprovação em nove rodadas.
+
+### A lição, que é a mais cara desta semana
+
+**Um número verdadeiro sustentou uma conclusão errada por três dias.** "242
+recusas por falta de vantagem de preço" era fato, e eu li como "o mercado não
+tem oferta". A pergunta que faltou foi *242 de quantos?* — e o denominador
+estava pela metade.
+
+Quando um número explicar uma queda, conferir também o **tamanho da amostra de
+onde ele saiu**. Recusa alta com universo encolhido não é mercado ruim: é
+cegueira parcial se passando por mercado ruim.

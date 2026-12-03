@@ -73,6 +73,21 @@ O padrão aqui é: o que foi medido, o que isso provou, o que mudou.
   `sondar_acesso_ml()` roda a cada 10 min e, ao ver 200, religa o
   `coletor_automatico` **e** o agendamento.
 
+- **A Shopee devolve `shopee_10000` em até 65% das buscas, e isso é dela.** O
+  coletor (v14, 02/12) faz **uma** retentativa por palavra, só para esse
+  código, com 500ms de espera. O resultado vai em
+  `metadados.recuperadas_na_retentativa`. **O código tem prefixo:
+  `shopee_10000`, não `10000`** — `shopee.ts` monta como `shopee_${ext.code}`,
+  e sem o prefixo o Set nunca casa e a retentativa nunca dispara.
+  **Nunca repetir credencial, assinatura ou limite de taxa**: não se curam com
+  insistência e gastam cota.
+
+- **Recusa alta não prova mercado ruim: confira o denominador.** Durante três
+  dias eu expliquei a queda do canal por "242 recusas por falta de vantagem de
+  preço". Era fato, e era de um universo pela metade, porque metade das buscas
+  morria. Quando um número explicar uma queda, conferir o tamanho da amostra de
+  onde ele saiu.
+
 - **Janela de renovação > intervalo do cron.** `ml_token_adquirir()` renova o
   token do ML quando faltam **75 min**; o cron `baixou-token-ml` roda de hora
   em hora. 75 > 60 de propósito: na última rodada antes de vencer faltam no
