@@ -1,0 +1,175 @@
+# Baixou — leia antes de mexer
+
+Dois agentes trabalham neste projeto: **Claude Code** e **Codex**. Este arquivo
+é o ponto de encontro dos dois. O Codex lê `AGENTS.md`, o Claude Code lê
+`CLAUDE.md`, e o `CLAUDE.md` aponta para cá — então existe **um documento só**.
+
+> Se você está lendo isto e vai alterar alguma coisa: o risco deste projeto não
+> é código ruim, é **mudança invisível**. O Supabase não tem merge. Função
+> publicada e migração aplicada não têm histórico de conflito. Dois agentes
+> mexendo sem registro é como a produção e o repositório param de contar a
+> mesma história.
+
+## O que é
+
+Automação de queda de preço. Lê preço nas lojas, compara com o histórico que
+ela mesma observou, e publica no canal `@aixou_promocoes` do Telegram **sempre
+em cima do link de afiliado do dono**. Supabase (Postgres + Edge Functions +
+pg_cron + pg_net). Sem frontend.
+
+## Regras que não se quebram
+
+1. **Todo disparo sai no link de afiliado do dono.** Instrução permanente dele.
+   A allowlist em `_compartilhado/afiliados.ts` é a barreira; nunca afrouxar.
+2. **`fila_publicacao` é livro-caixa, não fila.** Estados terminais:
+   `publicada`, `descartada`, `cancelada`. Pendente normal = 0. Contar **sempre**
+   por `public.fila_pendente()`, nunca na mão — essa conta já errou duas vezes.
+3. **Ler `snapshot_payload`, nunca `preco_atual`.** O preço continua se movendo
+   depois de publicado; em 01/10 isso fez o boletim mentir sobre uma Smart TV.
+4. **`aprovacao_pontuacao_minima` = 88, um número só**, compartilhado pelas
+   fontes e cobrado de novo dentro de `registrar_oferta`. Não baixar.
+5. **TTL de aprovação 1h, intervalo 10 min, teto 6/h.** Rajada maior perde o
+   excedente, e **essa é a falha segura**: o teto protege o canal de preço
+   velho. Só mexer com decisão explícita do dono.
+6. **O worker valida antes de enviar.** Mudou formato de post? **Publique o
+   worker ANTES do coletor.** Ao contrário, todo post é recusado e o canal vai
+   a zero. Já quase aconteceu em 11/11 e em 27/11.
+7. **Guarda que não pode disparar é pior que guarda que dispara demais.** E
+   alarme permanentemente aceso ensina o dono a ignorar o painel. Todo alarme
+   novo precisa de um limiar que separe dinheiro parado de ruído.
+8. **Nunca apontar sonda, log ou diagnóstico para `/users/me` do Mercado Livre**:
+   devolve nome, CPF, endereço e telefone do dono.
+
+## Protocolo entre agentes
+
+**Toda alteração em produção vira registro no repositório, no mesmo dia.**
+
+| se você… | então… |
+|---|---|
+| aplicar migração | use `apply_migration` (registra no histórico do Supabase) **e** commite o arquivo em `supabase/migrations/` |
+| rodar SQL no SQL Editor | **avise no chat** — o SQL Editor NÃO registra no histórico, e o banco fica divergente do repo |
+| publicar edge function | **busque a versão publicada antes** (`get_edge_function`), confira contra o repo, e só então publique. Já houve linha que existia só em produção |
+| achar um problema | escreva em `docs/operacao-baixou.md` com **a medição**, não só a conclusão |
+| desligar/ligar fonte, cron ou trava | diga no chat e no commit. São mudanças invisíveis no código |
+
+**Mensagem de commit explica o PORQUÊ, com número.** "Corrige bug" não serve.
+O padrão aqui é: o que foi medido, o que isso provou, o que mudou.
+
+## Estado atual (01/12/2026)
+
+- **Mercado Livre: SEM LEITURA, MAS PUBLICANDO.** Em 23/11 17:22 o ML fechou
+  `/products/{catálogo}/items` — era o último endpoint com preço de terceiros.
+  403 `PA_UNAUTHORIZED_RESULT_FROM_POLICIES`. **Não é da nossa aplicação:** o
+  projeto público `Maxwbh/Lista_de_Presentes` quebrou no mesmo dia, mesmo
+  endpoint. 15 endpoints testados, nenhum devolve preço. **Não existe API
+  oficial de afiliados do ML** (checado 30/11) e as ferramentas de terceiros
+  que prometem isso sequestram o cookie de sessão — recusadas, risco de perder
+  a conta de afiliado.
+
+  **O que caiu foi só a LEITURA de preço.** Desde 30/11 o ML publica pelo
+  caminho manual: a fonte está `habilitada = true` com
+  `coletor_automatico = false`, e `publicar_manual()` monta o post com o preço
+  que o dono leu na página. Volta ao automático sozinha:
+  `sondar_acesso_ml()` roda a cada 10 min e, ao ver 200, religa o
+  `coletor_automatico` **e** o agendamento.
+
+- **A Shopee devolve `shopee_10000` em até 65% das buscas, e isso é dela.** O
+  coletor (v14, 02/12) faz **uma** retentativa por palavra, só para esse
+  código, com 500ms de espera. O resultado vai em
+  `metadados.recuperadas_na_retentativa`. **O código tem prefixo:
+  `shopee_10000`, não `10000`** — `shopee.ts` monta como `shopee_${ext.code}`,
+  e sem o prefixo o Set nunca casa e a retentativa nunca dispara.
+  **Nunca repetir credencial, assinatura ou limite de taxa**: não se curam com
+  insistência e gastam cota.
+
+- **Recusa alta não prova mercado ruim: confira o denominador.** Durante três
+  dias eu expliquei a queda do canal por "242 recusas por falta de vantagem de
+  preço". Era fato, e era de um universo pela metade, porque metade das buscas
+  morria. Quando um número explicar uma queda, conferir o tamanho da amostra de
+  onde ele saiu.
+
+- **Janela de renovação > intervalo do cron.** `ml_token_adquirir()` renova o
+  token do ML quando faltam **75 min**; o cron `baixou-token-ml` roda de hora
+  em hora. 75 > 60 de propósito: na última rodada antes de vencer faltam no
+  máximo 60, então renova sempre antes. Era 5 min e o token morreu por 48 min
+  em 01/12. **Se o intervalo do cron mudar, esse número muda junto.**
+
+- **A renovação do token NÃO vive no coletor.** Vivia, e ao desligar o cron do
+  coletor em 30/11 a renovação parou junto: token vencido por 15h e a sonda de
+  acesso recebendo 401 em vez da resposta real — ou seja, incapaz de ver o ML
+  voltar. Hoje é `renovar_token_ml()` em cron próprio.
+
+- **Alarme tem DUAS chaves e elas são diferentes.** `erros.chave_idempotencia`
+  (ex. `token_ml_vencido`) é o registro; `alertas_enviados.chave` (ex.
+  `erro:token_vencido`, **com prefixo**) é o envio e é o que deduplica. Para um
+  alarme apagar de verdade: marcar `erros.resolvido_em` **e** chamar
+  `alerta_resolvido()` com a chave de ENVIO. Só uma das duas não basta — e se
+  a linha de envio ficar, o próximo caso real é engolido como repetido.
+
+- **Nada de número fixo em guarda.** O `motor_travado()` comparava contra `6`
+  agendamentos; hoje são 8 e o alarme ficava calado justamente quando um caía.
+  Guarda conta o que existe, não o que existia.
+
+- **Guarda de desperdício: `agendamento_divergente()`** (13ª chave do
+  `boletim()`, `alarme_agendamento`). Compara `cron.job.active` com
+  `fontes.coletor_automatico` nos dois sentidos. Existe porque os outros
+  guardas medem leitura, oferta, fila, erro, disco e acesso — e cron ativo
+  para fonte que não lê não passa por nenhum deles. Mapeamento em
+  `public.agendamento_da_fonte`: **fonte nova com coletor precisa de uma linha
+  lá**, senão o guarda avisa que ela está fora da cobertura.
+
+- **`saude_da_coleta()` e `entrega_por_fonte()` julgam só fonte com
+  `coletor_automatico = true`.** Fonte manual não pode ser chamada de `cega`
+  nem de "lê e não entrega" — ela não lê. Ela aparece no FUNIL. Esqueci a
+  segunda em 30/11 e o boletim mandou um FONTE MUDA falso sobre o ML; corrigido
+  em 01/12. **Se criar mais uma função que julgue fonte, filtrar por essa
+  coluna.**
+
+- **`fontes.coletor_automatico` separa duas coisas que eu já confundi.**
+  `habilitada = false` recusa a oferta na porta (`registrar_oferta` devolve
+  `fonte_desligada`). `coletor_automatico = false` só diz que ninguém lê
+  sozinho, e tira a fonte do julgamento da `saude_da_coleta()`. Sem essa
+  separação, uma fonte manual ficaria `cega` para sempre e o vigia gritaria
+  todo ciclo — e **alarme permanentemente aceso é pior que alarme nenhum**.
+
+- **Desligar a fonte NÃO desliga o agendamento. São duas chaves.** Em 27/11 eu
+  virei uma só: pus `fontes.habilitada = false` e deixei o cron
+  `baixou-coletor-ml` (jobid 1) ativo em `*/2 * * * *`. Ele bateu em 403 de
+  dois em dois minutos por sete dias, calado, até 30/11. Agora está
+  `active = false`. Mexer em cron pela API: `cron.alter_job(job_id => N,
+  active => bool)` — `update cron.job` devolve *permission denied for table job*.
+
+- **Amazon: mesmo caminho manual, desde 30/11.** A fonte `amazon_associados`
+  está `habilitada = true` / `coletor_automatico = false`. `amzn.to` já estava
+  na allowlist do worker, então o link do SiteStripe passa sem deploy. **Post
+  de Amazon nunca leva foto** — `publicar_manual()` recusa com
+  `amazon_nao_leva_foto`, por cláusula do Operating Agreement (a imagem não
+  pode ser armazenada nem servida por terceiro, e tanto o Telegram quanto
+  `ofertas.url_imagem` guardariam uma cópia). O carimbo de horário ao lado do
+  preço, que o contrato da Amazon exige, sai em **todo** post manual.
+
+- **Magalu: parado.** Sem API nem feed público encontrado. Falta o dono
+  conferir o portal de parceiros. Quando entrar, precisa de **deploy** do
+  worker: `magazineluiza.onelink.me` não está em `DOMINIOS_DE_AFILIADO`.
+- **Shopee: única fonte ativa.** Oscila entre 40% e 80% da capacidade normal
+  (âncora fixa: 2400 itens/hora). Tem entregado 20 a 27 posts/dia.
+- **Aviso de publicidade: `(ANÚNCIO)`** desde 27/11, no ar. Worker v12 e
+  coletor da Shopee v13 publicados, nessa ordem. O worker aceita os três
+  formatos já usados; o coletor produz só o novo.
+- **Códigos de erro da Shopee são gravados** desde a v13 do coletor
+  (`metadados.codigos_de_falha`). O primeiro medido foi `shopee_10000`, que é
+  o System Error intermitente da API deles.
+- **Fila: intervalo 360s, teto 10/h** desde 27/11. Era 600s/6h e perdia ~11
+  ofertas aprovadas por dia para a rajada. O TTL da aprovação segue 3600s e
+  **não se mexe** nele: é a proteção contra publicar preço velho.
+- **Pendente de publicação:** coletor do ML, parado na v19 — sem urgência
+  enquanto não houver leitura.
+- **Descanso do item: 604800s (7 dias).** Foi o que travou o canal por 55h
+  depois da Black Friday: 38 itens aprovados na BF descansando juntos.
+  Recomendei 3 dias; aguardando o número do dono.
+
+## Onde está escrito o resto
+
+`docs/operacao-baixou.md` — todos os incidentes, com medição, causa e lição.
+Leia antes de mexer em alarme, fila ou coletor. Cada seção existe porque
+alguma coisa falhou calada.
