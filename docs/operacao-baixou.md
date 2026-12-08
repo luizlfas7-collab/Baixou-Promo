@@ -1161,6 +1161,27 @@ terminaram sem leitura nenhuma. Não muda comportamento; só encerra a cegueira
 que me obrigou a deduzir acima o que deveria estar escrito. Se a mesma palavra
 aparecer todo dia, o problema é o termo, e aí o conserto é outro.
 
+### Medido, na primeira rodada com a v16
+
+| rodada | vistos | 1a tentativa falhou | recuperadas | **morreram** |
+|---|---|---|---|---|
+| 19:53 (v15) | 700 | 11 | 5 | 6 |
+| 20:07 (v15) | 600 | 11 | 3 | 8 |
+| 20:23 (v15) | 750 | 12 | 7 | 5 |
+| 20:37 (v15) | 750 | 9 | 4 | 5 |
+| **20:53 (v16)** | **950** | **11** | **10** | **1** |
+
+Mesma pressão de falha — 11 palavras caíram na primeira tentativa, dentro da
+faixa normal. O que mudou foi o desfecho: **10 recuperadas de 11**, 91% contra
+os 48,8% de antes, e `vistos` no maior valor em uma hora e meia.
+
+Uma rodada é uma rodada, e isto não é média de dia. Mas a direção é limpa e o
+mecanismo é o esperado.
+
+`metadados.palavras_que_falharam` também já serviu na estreia: a única palavra
+que morreu foi **`aspirador robo`**. Se ela reaparecer sozinha nos próximos
+dias, o defeito é o termo, não a API — e aí o conserto é outro.
+
 ### A lição
 
 Um conserto que resolve metade do problema **parece pronto** — e o número que
