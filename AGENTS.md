@@ -159,6 +159,15 @@ O padrão aqui é: o que foi medido, o que isso provou, o que mudou.
 - **Códigos de erro da Shopee são gravados** desde a v13 do coletor
   (`metadados.codigos_de_falha`). O primeiro medido foi `shopee_10000`, que é
   o System Error intermitente da API deles.
+- **Retentativa da busca: `ESPERAS_DA_RETENTATIVA_MS = [500, 1500]`**, coletor
+  v16 (08/12). **O tamanho do array é o número de retentativas.** Era uma só, a
+  500ms, e salvava 48,8% — medido em 60 rodadas: de 1.200 palavras-leitura, 549
+  falhavam, 268 eram salvas e **281 morriam calado**, ~14 mil produtos não
+  lidos em 15h. Só se repete código que está em
+  `CODIGOS_QUE_PASSAM_SOZINHOS` (hoje só `shopee_10000`); credencial,
+  assinatura e parâmetro desistem na primeira. `metadados.palavras_que_falharam`
+  passou a guardar quais palavras ficaram sem leitura — se for sempre a mesma,
+  o defeito é o termo, não a API.
 - **Fila: intervalo 360s, teto 10/h** desde 27/11. Era 600s/6h e perdia ~11
   ofertas aprovadas por dia para a rajada. O TTL da aprovação segue 3600s e
   **não se mexe** nele: é a proteção contra publicar preço velho.

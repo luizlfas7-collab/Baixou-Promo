@@ -1094,3 +1094,77 @@ estava pela metade.
 Quando um número explicar uma queda, conferir também o **tamanho da amostra de
 onde ele saiu**. Recusa alta com universo encolhido não é mercado ruim: é
 cegueira parcial se passando por mercado ruim.
+
+## 08/12 — a retentativa que salvava metade, e a outra metade que morria calada
+
+### O que eu fui ver
+
+O canal caiu de 20 para **14 posts em 24h**, e entre 07:55 e 17:09 não saiu
+nada — nove horas. A primeira hipótese era que o motor tinha parado.
+
+Não tinha. Em 15 horas rodou **60 vezes**, de 14 em 14 minutos, sem falhar uma.
+A explicação das nove horas está em uma coluna só: de 08:07 a 17:07, toda
+rodada fechou com `pontuacao_maxima` em **86 ou 87**, com o corte em 88. Não é
+defeito — é o corte fazendo exatamente o que existe para fazer. O melhor
+produto do dia ficou a um ponto, e um ponto é um ponto. **O corte não se
+mexe.**
+
+### O defeito de verdade estava no número ao lado
+
+Somando as 60 rodadas:
+
+| | palavras-leitura |
+|---|---|
+| tentativas no total (60 × 20) | 1.200 |
+| falharam na primeira tentativa | **549 (45,8%)** |
+| a retentativa salvou | 268 |
+| **morreram mesmo assim** | **281 (23,4%)** |
+
+Todas com o mesmo código: `shopee_10000`, o System Error deles.
+
+Cada palavra-leitura perdida são até 50 produtos. **281 × 50 ≈ 14 mil produtos
+não lidos em 15 horas**, contra 44.900 efetivamente vistos. Eu estava lendo
+cerca de **76% da loja** e tratando o resultado como se fosse 100%.
+
+### Por que retentar mais, e não outra coisa
+
+A dúvida certa era: é sempre a *mesma* palavra que falha (defeito nosso, no
+termo) ou é sorteio (defeito deles, intermitente)? Os dois pedem conserto
+oposto, e eu não tinha o dado — `metadados` guarda só os contadores, nunca a
+lista de palavras.
+
+Mas a resposta já estava na tabela: **a retentativa imediata da mesma palavra
+recupera 48,8% dos casos**. Palavra permanentemente malformada falharia na
+retentativa em 100% das vezes. Logo: intermitente. Retentar mais é o remédio
+certo.
+
+### O conserto
+
+`ESPERA_DA_RETENTATIVA_MS = 500` (uma tentativa extra) virou
+`ESPERAS_DA_RETENTATIVA_MS = [500, 1500]` — **o tamanho do array é o número de
+retentativas**. A segunda espera é maior de propósito: um System Error que
+repete a 500ms sugere condição transitória que precisa de mais do que isso.
+
+Pela mesma taxa de sucesso, a segunda tentativa deve recuperar ~137 das 281
+palavras que morriam — cerca de **11% mais catálogo por dia**.
+
+O custo é zero no caminho que dá certo: a tentativa extra só existe depois de
+uma falha. Na pior hipótese a rodada passa de 40 para 60 chamadas; na prática,
+de ~29 para ~34. E só para código marcado como intermitente — credencial,
+assinatura e parâmetro continuam desistindo na primeira, porque repetir pedido
+errado não conserta nada e queima cota.
+
+### E o dado que faltava passou a ser gravado
+
+`metadados.palavras_que_falharam` guarda agora a lista das palavras que
+terminaram sem leitura nenhuma. Não muda comportamento; só encerra a cegueira
+que me obrigou a deduzir acima o que deveria estar escrito. Se a mesma palavra
+aparecer todo dia, o problema é o termo, e aí o conserto é outro.
+
+### A lição
+
+Um conserto que resolve metade do problema **parece pronto** — e o número que
+mostraria a outra metade (`recuperadas_na_retentativa` ao lado de
+`falha_buscar`) estava gravado desde 02/12, nos dois boletins por dia, sem que
+eu subtraísse um do outro. Medir não é o mesmo que ler. **Quando um conserto
+grava quanto salvou, perguntar na mesma hora quanto ficou de fora.**

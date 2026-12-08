@@ -46,7 +46,13 @@ const MAX_PALAVRAS_POR_RODADA = 20
  * a retentativa nunca dispara -- defeito que quase foi ao ar em 02/12.
  */
 const CODIGOS_QUE_PASSAM_SOZINHOS = new Set(["shopee_10000"])
-const ESPERA_DA_RETENTATIVA_MS = 500
+// Espera antes de cada tentativa extra, em ms. O TAMANHO deste array e o
+// numero de retentativas; a espera cresce porque um System Error que repete
+// com 500ms costuma precisar de mais tempo. Medido em 08/12: das 549 palavras
+// que falharam na primeira tentativa em 15h, a unica retentativa salvou 268
+// (48,8%) e as outras 281 morriam sem segunda chance -- ~14 mil produtos nao
+// lidos. A segunda tentativa so custa chamada quando a primeira ja falhou.
+const ESPERAS_DA_RETENTATIVA_MS = [500, 1500]
 
 /**
  * Quantas paginas de resultado a busca percorre, uma por rodada, girando.
@@ -433,6 +439,12 @@ Deno.serve(async (requisicao: Request) => {
 
     const recusasPorFiltro: Record<string, number> = {}
     let recuperadasNaRetentativa = 0
+    // Quais palavras ficaram sem leitura nenhuma depois de todas as
+    // tentativas. O contador agregado diz QUANTAS; sem a lista nao da para
+    // saber se e sempre a mesma palavra (defeito nosso, no termo) ou se e
+    // sorteio (defeito deles, intermitente), e os dois pedem conserto
+    // diferente.
+    const palavrasQueFalharam: string[] = []
 
     // Sem estado guardado: a pagina sai do relogio, em blocos de 15 minutos,
     // que e o passo do cron. Rodada repetida no mesmo bloco le a mesma pagina,
@@ -440,36 +452,41 @@ Deno.serve(async (requisicao: Request) => {
     const pagina = (Math.floor(Date.now() / (15 * 60 * 1000)) % PAGINAS_NA_ROTACAO) + 1
 
     for (const palavra of filtros.palavras) {
-      let produtos: ProdutoShopee[]
+      let produtos: ProdutoShopee[] | null = null
+      let ultimoCodigo = "desconhecido"
+      let ultimaMensagem = ""
 
-      try {
-        produtos = await buscarPorPalavra(appId, secret, palavra, filtros.limitePorPalavra, pagina)
-      } catch (erro) {
-        const codigo = erro instanceof ErroShopee ? erro.codigo : "desconhecido"
-        const mensagem = erro instanceof Error ? erro.message : String(erro)
-
-        if (!CODIGOS_QUE_PASSAM_SOZINHOS.has(codigo)) {
-          resumo.falhas += 1
-          resumo.detalhes.push({ palavra, etapa: "buscar", codigo, erro: mensagem })
-          continue
+      // A tentativa 0 e a normal. As seguintes so acontecem para codigo que
+      // CODIGOS_QUE_PASSAM_SOZINHOS marca como intermitente: erro de
+      // credencial, de assinatura ou de parametro desiste na hora, porque
+      // repetir o mesmo pedido errado nao conserta e so queima chamada.
+      for (let tentativa = 0; tentativa <= ESPERAS_DA_RETENTATIVA_MS.length; tentativa += 1) {
+        if (tentativa > 0) {
+          const espera = ESPERAS_DA_RETENTATIVA_MS[tentativa - 1]
+          await new Promise((resolver) => setTimeout(resolver, espera))
         }
-
-        await new Promise((resolver) => setTimeout(resolver, ESPERA_DA_RETENTATIVA_MS))
 
         try {
           produtos = await buscarPorPalavra(appId, secret, palavra, filtros.limitePorPalavra, pagina)
           // A recuperacao vai para METADADOS, nao para `detalhes`: o contador
           // mais abaixo transforma todo `detalhe.etapa` em `falha_<etapa>`, e
           // uma palavra recuperada apareceria como falha no boletim -- o
-          // conserto mentindo sobre si mesmo.
-          recuperadasNaRetentativa += 1
-        } catch (erroDeNovo) {
-          const codigoDeNovo = erroDeNovo instanceof ErroShopee ? erroDeNovo.codigo : "desconhecido"
-          const mensagemDeNovo = erroDeNovo instanceof Error ? erroDeNovo.message : String(erroDeNovo)
-          resumo.falhas += 1
-          resumo.detalhes.push({ palavra, etapa: "buscar", codigo: codigoDeNovo, erro: mensagemDeNovo })
-          continue
+          // conserto mentindo sobre si mesmo. Conta UMA vez por palavra
+          // salva, nao uma por tentativa gasta.
+          if (tentativa > 0) recuperadasNaRetentativa += 1
+          break
+        } catch (erro) {
+          ultimoCodigo = erro instanceof ErroShopee ? erro.codigo : "desconhecido"
+          ultimaMensagem = erro instanceof Error ? erro.message : String(erro)
+          if (!CODIGOS_QUE_PASSAM_SOZINHOS.has(ultimoCodigo)) break
         }
+      }
+
+      if (produtos === null) {
+        resumo.falhas += 1
+        resumo.detalhes.push({ palavra, etapa: "buscar", codigo: ultimoCodigo, erro: ultimaMensagem })
+        palavrasQueFalharam.push(palavra)
+        continue
       }
 
       for (const produto of produtos) {
@@ -567,6 +584,12 @@ Deno.serve(async (requisicao: Request) => {
     // retentativa e peso morto e sai; se vier alto, cada unidade e um pedaco
     // do catalogo que a gente teria perdido.
     metadadosFinais.recuperadas_na_retentativa = recuperadasNaRetentativa
+    // Vazio quando toda palavra foi lida. Com conteudo, diz EXATAMENTE qual
+    // pedaco do catalogo nao foi varrido nesta rodada, e repetir sempre a
+    // mesma palavra aqui e o sinal de que o problema e o termo, nao a API.
+    if (palavrasQueFalharam.length > 0) {
+      metadadosFinais.palavras_que_falharam = palavrasQueFalharam
+    }
     // Qual pagina esta rodada varreu. Sem isto, "vistos caiu" nao se distingue
     // de "esta pagina tem menos produto", e a rotacao viraria ruido no alarme.
     metadadosFinais.pagina = pagina
