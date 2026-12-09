@@ -148,6 +148,24 @@ O padrão aqui é: o que foi medido, o que isso provou, o que mudou.
   `ofertas.url_imagem` guardariam uma cópia). O carimbo de horário ao lado do
   preço, que o contrato da Amazon exige, sai em **todo** post manual.
 
+- **ML: a tranca é ACESSO, medida em 09/12.** `/products/{cat}/items` → 403
+  `PolicyAgent`; `/products/{cat}` → **200 com `buy_box_winner: null` e sem a
+  chave `price`**. Permissão desligada devolveria 403, e `publish-sync` está
+  concedido — ou seja, o ML atende o catálogo e **retira o preço** desta
+  aplicação. A aplicação está `active`/`blocked: false` e
+  `certification_status: "not_certified"`. Separar os dois erros do ML importa:
+  `access_denied` é PROPRIEDADE (sem conserto), `PolicyAgent` é POLÍTICA.
+- **A sonda não religa mais por `200`.** `ml_preco_no_corpo()` exige **número
+  maior que zero** em `buy_box_winner.price`, `results[0].price` ou `price`.
+  Antes a condição era `status = 200`, e como `/products/{cat}` responde 200
+  vazio, apontar a sonda para ele faria o sistema religar tudo e **apagar o
+  alarme verdadeiro**. Recuperação falsa é pior que recuperação nenhuma. A
+  sonda bate em DUAS portas por ciclo (`caminho` e `caminho_secundario`) e lê o
+  corpo INTEIRO — `left(content,300)` nunca acharia preço. Código novo:
+  `duzentos_sem_preco`.
+- **357 itens de ML já têm link de afiliado** (de 1.152 no catálogo, 301
+  habilitados). O único insumo que falta nesses 357 é PREÇO. Nenhum é observado
+  desde 23/11 14:22.
 - **Magalu: parado.** Sem API nem feed público encontrado. Falta o dono
   conferir o portal de parceiros. Quando entrar, precisa de **deploy** do
   worker: `magazineluiza.onelink.me` não está em `DOMINIOS_DE_AFILIADO`.

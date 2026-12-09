@@ -1189,3 +1189,144 @@ mostraria a outra metade (`recuperadas_na_retentativa` ao lado de
 `falha_buscar`) estava gravado desde 02/12, nos dois boletins por dia, sem que
 eu subtraísse um do outro. Medir não é o mesmo que ler. **Quando um conserto
 grava quanto salvou, perguntar na mesma hora quanto ficou de fora.**
+
+## 09/12 — o Mercado Livre, medido de novo: 200 com o preço retirado
+
+### O que o dono pediu
+
+"Encontre o erro e resolva. Se o problema for acesso, eu entro." Então a
+pergunta não era mais *se* dá, era *onde exatamente* está a tranca.
+
+### Primeiro: o motor do ML não está parado por minha causa
+
+| período | rodadas/dia | leu preço? |
+|---|---|---|
+| até 22/11 | 720 | **sim, ~704/dia** |
+| 23/11 | 720 | parou no meio do dia |
+| 25/11 → 30/11 | 720 | zero, 403 calado (incidente de 27/11) |
+| 01/12 → 09/12 | 4 a 5 | zero |
+
+A sonda roda de 10 em 10 minutos e mediu agora: **403
+`PA_UNAUTHORIZED_RESULT_FROM_POLICIES`, bloqueado desde 23/11 14:22.** 16 dias.
+Nada se curou sozinho e nada ia.
+
+### A medição que fecha o diagnóstico
+
+Com autorização válida (geração 412), hoje:
+
+```
+GET /products/MLB45880631/items  -> 403 PA_UNAUTHORIZED_RESULT_FROM_POLICIES
+GET /products/MLB45880631        -> 200
+                                    status: "active"
+                                    name, pictures, attributes, permalink: OK
+                                    buy_box_winner: null
+                                    chave "price": NÃO EXISTE na resposta
+```
+
+**Permissão desligada devolve 403. O ML está devolvendo 200 com o dado
+comercial esvaziado.** Ele atende o catálogo e retira o preço, de propósito,
+para esta aplicação.
+
+E não é scope: `GET /applications/{id}` confirma
+`urn:ml:mktp:publish-sync:/read-write` **e** `urn:ml:all:publish-sync:/read-write`
+concedidos pelo usuário 239443581 — e a doc do ML diz que é justamente
+"Publicação e sincronização" que cobre `items`, `pictures` e `prices`. A
+permissão está lá. A aplicação está `active: true`, `blocked: false`,
+`disabled: false`. O que ela não é: `certification_status: "not_certified"`.
+
+Registrado também: a aplicação foi alterada em **07/12 11:49**
+(`UpdateApplication`) — alteração que não foi feita daqui.
+
+### Dois erros do ML que eu vinha tratando como um
+
+- `/items/{id}` de terceiro → **`access_denied`**: questão de PROPRIEDADE. O
+  anúncio não é nosso e isso não tem conserto nenhum.
+- `/products/{cat}/items` → **403 `PolicyAgent`**: questão de POLÍTICA sobre
+  dado de terceiro.
+
+Separar os dois é o que impede de passar outra semana procurando conserto de
+código para uma decisão comercial da plataforma.
+
+### O defeito que era MEU, e esse eu consertei
+
+A sonda tinha dois, e o primeiro é dos piores que este projeto já produziu.
+
+**1. `200` não é preço.** A condição de recuperação era literalmente:
+
+```sql
+if coalesce(v_status, 0) = 200 then ... v_mudou := 'liberou'
+```
+
+e nesse ramo ela religa a fonte, religa o cron do coletor e grava
+`acesso_ml_liberado`, que vai ao boletim como "o Mercado Livre voltou". Como
+`/products/{cat}` responde **200 sem preço**, bastava apontar a sonda para ele
+— a coisa mais óbvia a tentar quando se procura outra porta — para o sistema
+declarar vitória, religar tudo, **apagar o alarme que estava certo** e passar a
+ler zero preço com o painel inteiro verde.
+
+É o defeito de 02/12 (alarme que não apagava) virado do avesso: alarme que
+apaga sozinho sem o problema ter saído. **Recuperação falsa é pior que
+recuperação nenhuma**, porque ela destrói o aviso verdadeiro.
+
+**2. Uma porta só.** A sonda olhava apenas o endpoint que caiu. Se o ML
+restaurasse o preço por `buy_box_winner` em `/products/{cat}` — que era o
+caminho antes de 23/11 — ela não veria nada e o ML ficaria desligado para
+sempre, esperando um endpoint específico enquanto o preço estaria servido ao
+lado.
+
+### O conserto
+
+`ml_preco_no_corpo(corpo)` decide o que conta como liberado: **número, maior
+que zero**, em `buy_box_winner.price`, `results[0].price` ou `price` na raiz.
+`jsonb_typeof` separa número de null, de string e de ausência — a checagem não
+é `? 'price'` porque a chave EXISTIR não significa ter valor, e foi esse o
+engano.
+
+Testado contra nove corpos antes de aplicar, incluindo os dois reais:
+
+| corpo | preço detectado |
+|---|---|
+| `/products/{cat}` real de hoje (200 vazio) | **null** |
+| `/products/{cat}/items` real de hoje (403) | null |
+| `buy_box_winner.price: 1299.9` | 1299.9 |
+| `results[0].price: 349.5` | 349.5 |
+| `price: 77` na raiz | 77 |
+| `price: null` | null |
+| `price: "1299.90"` (string) | null |
+| `results: []` | null |
+| não-JSON / vazio | null |
+
+A sonda passou a bater nas **duas** portas por ciclo e o corpo é lido
+**inteiro** — antes era `left(content, 300)`, e o preço mora depois do caractere
+300 em qualquer resposta real do ML, então procurar preço num corpo truncado
+nunca acharia nada e a sonda ficaria presa em "bloqueado" mesmo depois de
+liberar. Truncar passou a ser só para gravar a mensagem.
+
+Código novo `duzentos_sem_preco`: o estado que o desenho antigo não sabia
+nomear.
+
+### Medido, logo depois de aplicar
+
+```
+status_principal:  403     status_secundaria: 200
+preco_encontrado:  null    porta_que_abriu:   null
+fonte_religada:    false   transicao:         segue_bloqueado
+```
+
+A sonda viu o 200 na segunda porta e **recusou** religar. É o teste que
+importa: a versão antiga, nessa mesma situação, teria religado.
+
+### O que isto resolve e o que não resolve
+
+Não religa o ML — o bloqueio é real e é de acesso. Resolve a porta: no dia em
+que o preço voltar, por qualquer uma das duas rotas, às 3 da manhã de um
+domingo, a coleta recomeça em 10 minutos, sem depender de ninguém perceber. E,
+tão importante, **sem anunciar que voltou quando não voltou.**
+
+### A lição
+
+O projeto já sabia que alarme que nunca dispara é pior que alarme ruidoso.
+Faltava o irmão disso: **condição de recuperação frouxa é pior que recuperação
+nenhuma.** `200` responde "a plataforma está de pé", não "o dado que eu preciso
+está aqui" — e a recuperação tem que ser condicionada ao DADO, nunca ao
+transporte.
