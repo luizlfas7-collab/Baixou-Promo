@@ -166,6 +166,23 @@ O padrão aqui é: o que foi medido, o que isso provou, o que mudou.
 - **357 itens de ML já têm link de afiliado** (de 1.152 no catálogo, 301
   habilitados). O único insumo que falta nesses 357 é PREÇO. Nenhum é observado
   desde 23/11 14:22.
+- **ML: QUATRO PORTAS, QUATRO FECHADAS.** Medido em 08/12 à noite, não
+  reabrir sem fato novo vindo do ML. (1) preço de terceiro → 403 PolicyAgent;
+  (2) nenhuma permissão concede — a tela de consentimento só oferece permissão
+  sobre a loja DO PRÓPRIO usuário, o checkbox de catálogo não existe; (3) o
+  chamado de suporte é **"canal exclusivo para integradores certificados pelo
+  Developer Partner Program"**, botão travado; (4) o DPP exige **GMV de
+  vendedores integrados** (entrada em US$ 10.000/mês), e o Baixou é ferramenta
+  de afiliado, não integra vendedor — o GMV dele é estruturalmente zero.
+  O selo `CERTIFICADA` da tela de autorização **não é** o DPP: são dois
+  significados da mesma palavra, e o formulário do ML provou isso.
+  Resta a via de **afiliado**, que é outro canal e outro time.
+- **Publicar ML virou `ml_publicar('<id>', <preço>)`.** `ofertas` tem 1.029
+  ofertas de ML com título e foto da CDN, 357 com link `meli.la` — só falta o
+  preço. `ml_candidatos(n)` lista os prontos (preço antigo SEMPRE com a data
+  ao lado); `ml_publicar_lote(jsonb)` faz vários sem parar na primeira recusa.
+  **Nenhuma preenche o preço "de" sozinha**: o `preco_atual` guardado é de
+  23/11 e viraria desconto inventado.
 - **Magalu: parado.** Sem API nem feed público encontrado. Falta o dono
   conferir o portal de parceiros. Quando entrar, precisa de **deploy** do
   worker: `magazineluiza.onelink.me` não está em `DOMINIOS_DE_AFILIADO`.

@@ -1,6 +1,6 @@
 -- A SONDA DO ML PODIA MENTIR, E PODIA FICAR CEGA. DOIS DEFEITOS, UM ARQUIVO.
 --
--- Medido em 09/12, com autorizacao valida (geracao 412):
+-- Medido em 08/12 a noite, com autorizacao valida (geracao 412):
 --
 --   GET /products/MLB45880631/items  -> 403 PA_UNAUTHORIZED_RESULT_FROM_POLICIES
 --   GET /products/MLB45880631        -> 200, produto `active`, nome, fotos,

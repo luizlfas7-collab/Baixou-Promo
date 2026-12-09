@@ -1190,7 +1190,7 @@ mostraria a outra metade (`recuperadas_na_retentativa` ao lado de
 eu subtraísse um do outro. Medir não é o mesmo que ler. **Quando um conserto
 grava quanto salvou, perguntar na mesma hora quanto ficou de fora.**
 
-## 09/12 — o Mercado Livre, medido de novo: 200 com o preço retirado
+## 08/12 (noite) — o Mercado Livre, medido de novo: 200 com o preço retirado
 
 ### O que o dono pediu
 
@@ -1330,3 +1330,99 @@ Faltava o irmão disso: **condição de recuperação frouxa é pior que recuper
 nenhuma.** `200` responde "a plataforma está de pé", não "o dado que eu preciso
 está aqui" — e a recuperação tem que ser condicionada ao DADO, nunca ao
 transporte.
+
+## 08/12 (noite) — a porta do suporte também estava trancada, e o nome da tranca
+
+### O print que fechou o caso
+
+O dono tentou abrir o chamado que eu redigi. O formulário do ML recusou, em
+vermelho, no campo do ID da aplicação:
+
+> **Canal exclusivo para integradores certificados pelo Developer Partner Program.**
+
+Botão "Próxima" travado. **Não dá nem para perguntar.**
+
+### Isso resolve o selo CERTIFICADA
+
+A contradição vinha de 02/12: a tela de autorização mostra o selo
+**"CERTIFICADA — Certificada pelo Mercado Livre"**, e a API devolve
+`certification_status: "not_certified"`. Eu tinha lido como duas coisas com o
+mesmo nome, e avisei que era leitura minha, não fato.
+
+Agora é fato, e quem provou foi o próprio ML: o selo da tela de consentimento
+não é a certificação do **Developer Partner Program**, e é a do DPP que vale
+para API e para suporte.
+
+### E a tela de consentimento provou outra coisa
+
+A lista inteira de permissões que o ML oferece nessa aplicação:
+
+Promoções e cupons · Publicação e sincronização (×3) · Publicidade ·
+Métricas do negócio · Faturamento · Vendas e envios · Comunicações pré e
+pós-venda (×4) · Usuários
+
+**Todas sobre a loja do próprio usuário.** Nenhuma sobre anúncio de terceiro.
+Eu tinha pedido ao dono que procurasse um checkbox de catálogo ou preço
+desmarcado: não existe checkbox desmarcado, **o checkbox não existe na lista**.
+
+Encerra a linha da permissão funcional. Não é configuração que ficou de fora,
+é capacidade que não é oferecida a este tipo de aplicação.
+
+### O que o Developer Partner Program exige
+
+O critério do programa é **GMV de vendedores do Mercado Livre usando a
+solução** — faturamento mínimo por país, inscrições avaliadas por trimestre, e
+na tabela de Global Selling o nível de entrada ("Certified") parte de
+**US$ 10.000/mês**.
+
+O Baixou não integra vendedor nenhum. É ferramenta de afiliado: divulga
+produto de terceiro, não opera loja. **O GMV de vendedores que ele gera é
+estruturalmente zero**, e não é questão de crescer — é questão de o critério
+medir uma coisa que este projeto não faz.
+
+### A cadeia completa, para não reabrir isto
+
+1. Preço de anúncio de terceiro → **403 PolicyAgent**
+2. Alguma permissão concede? → **não existe na tela de consentimento**
+3. Dá para perguntar ao ML? → **canal exclusivo do DPP**
+4. Dá para entrar no DPP? → **critério é GMV de vendedores integrados, que é zero aqui**
+
+Quatro portas, quatro fechadas, cada uma medida e com print ou resposta de API.
+**Não reabrir sem fato novo vindo do ML.** O que resta é a via de afiliado, que
+é outro canal e outro time.
+
+### O que sobrou, e o conserto que veio dele
+
+Medição que muda o que dá para fazer: `ofertas` tem **1.029 ofertas de ML, todas
+com título e foto da CDN oficial, 357 delas com link `meli.la` já gravado**.
+
+De tudo que um post precisa, não falta nada em 357 produtos. Falta **um número**.
+
+Então o caminho manual deixou de pedir quatro coisas:
+
+| antes | agora |
+|---|---|
+| `publicar_manual(fonte, id, título, link, preço, preço_de)` | `ml_publicar('<id>', <preço>)` |
+
+- `ml_candidatos(n)` — lista os prontos, com link para abrir e o preço antigo
+  **sempre com a data ao lado**, rotulado como referência.
+- `ml_publicar(id, preço, preço_de)` — título, foto, link e canônica saem do
+  banco; o preço vem do dono.
+- `ml_publicar_lote(jsonb)` — vários de uma vez, e **não para na primeira
+  recusa**: cada item traz o próprio desfecho, senão um preço errado no
+  terceiro faria perder os dois bons.
+
+**O que elas não fazem, de propósito:** não preenchem o preço "de" com o
+`preco_atual` guardado. Esse número é de 23/11 ou antes, e publicá-lo como o
+"de" riscado seria inventar um desconto que ninguém mediu — a mesma armadilha
+que o boletim já avisa sobre o funil.
+
+Testado com `begin/rollback` nos quatro casos: com "de", sem "de", id
+inexistente e "de" menor que o preço. Todos corretos, nada publicado.
+
+### A lição
+
+Antes de redigir uma pergunta perfeita, conferir se o canal aceita a pergunta.
+Eu escrevi um ticket detalhado, com endpoints, datas e códigos de erro, e ele
+morreu num campo de formulário. **A viabilidade do canal vem antes do conteúdo
+da mensagem** — e teria custado um clique descobrir.
