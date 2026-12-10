@@ -1467,3 +1467,75 @@ de abrir para não publicar nada.
 
 Automatizar o trabalho e deixar o GATILHO manual é automatizar pela metade. O
 dono não deve precisar lembrar que a ferramenta existe.
+
+## 09/12 (noite) — o painel de Afiliados vira fonte de preço
+
+### A ideia é do dono
+
+> "Dá pra você coletar também através do meu painel lá do ML, daí todos os
+> produtos que estiverem lá você já converte em disparos já com meus links de
+> afiliado"
+
+Eu vinha tratando o problema do ML como "a API não dá preço, então não há
+preço". Estava errado de enquadramento: **o motor não liga para a origem do
+preço.** Ele compara o preço de agora com qualquer observação anterior mais
+cara, e a detecção de queda sai dessa comparação. A API alimentava isso até
+23/11. Uma exportação do painel alimenta igual.
+
+### O que a função faz
+
+`ml_importar_do_painel(jsonb)` recebe `[{titulo, link, preco, preco_de?}]` e
+faz duas coisas — a primeira vale mais que a segunda:
+
+1. **Grava a observação de todo item**, inclusive do que não vai publicar. É
+   isso que reconstrói o histórico de preço do ML.
+2. **Publica só o que passa na mesma régua do automático:** desconto apurado
+   ≥ 15% **ou** competitividade ≥ 13 (FUNDO_PISO do ML).
+
+O dono disse "todos os produtos que estiverem lá". A régua não afrouxou, e o
+motivo está no nome do canal: produto a preço normal com link de afiliado é
+propaganda, não promoção. Quem não passa **não se perde** — fica gravado, com
+preço e data, e publica na importação seguinte se cair.
+
+### O id, e por que ele não vem do link quando dá para evitar
+
+O painel dá link `meli.la`, não id de catálogo, e **não posso abrir o link
+daqui**: buscar o link de afiliado do dono de um IP de datacenter registra
+clique artificial, que é causa clássica de estorno de comissão e de revisão de
+conta. Então o id sairia do próprio link: `meli.la/19YwVEM` → `meli:19YwVEM`.
+
+**Defeito pego antes de rodar:** 357 ofertas de ML já estão gravadas sob o id
+de catálogo (`MLB64134227`) **com o mesmo link `meli.la` na coluna
+`url_afiliado`**. Importar por link criaria oferta nova para produto que já tem
+histórico — e a oferta nova nasce sem passado. A função que existe para
+reconstruir histórico começaria jogando fora o histórico que sobrou.
+
+Agora o link é procurado em `ofertas` primeiro. Achou, usa o `id_externo` de
+lá. **E foi isso que fez o ensaio publicar na primeira importação em vez da
+segunda.**
+
+### Dois defeitos a mais, pegos lendo o texto do post no ensaio
+
+- **Post sem foto.** `publicar_manual` era chamada sem `p_url_imagem`, então
+  todo post do painel sairia só com texto — inclusive os 357 que já têm foto da
+  CDN oficial gravada. Perder foto é perder o que para o dedo de quem rola.
+- **`62% abaixo do que ja vimos`**, sem acento. Mesmo defeito do
+  `30/11 as 20:47` de 30/11, e pego do mesmo jeito: **lendo o texto montado no
+  ensaio antes de publicar**, não ao escrever o código.
+
+### Medido no ensaio, com `rollback`
+
+| caso | resultado |
+|---|---|
+| link já conhecido, preço R$ 149,90 (ref. R$ 389,96) | **publicada**, desconto 61,56%, competitividade 15, com foto |
+| link já conhecido, queda de R$ 0,50 | guardada, `sem_vantagem_ainda` |
+| produto novo, sem histórico | guardada, `primeira_vez_sem_historico` |
+| link com `?` na query | recusada, `link_nao_e_meli_la` |
+| título vazio | recusada, `faltou_titulo_ou_preco` |
+
+### A lição
+
+Eu passei dois dias tratando "a API não entrega preço" como "não existe preço".
+**O dono reenquadrou em uma frase.** A pergunta certa não era *como fazer o ML
+devolver preço*, era *de onde mais pode vir um preço que o motor aceite* — e a
+resposta estava no painel que ele abre todo dia.

@@ -231,6 +231,19 @@ existia só em produção.
   boletim porque, em 09/12, o ML voltou ao canal pelo caminho manual mas **o
   dono teve que pedir a lista**; ferramenta que só serve quando ele lembra de
   pedir é meia ferramenta.
+- **O painel de Afiliados virou fonte de preço** —
+  `ml_importar_do_painel(jsonb)`, ideia do dono em 09/12. **O motor não liga
+  para a origem do preço**: ele compara o preço de agora com qualquer
+  observação anterior mais cara. Era a API que alimentava isso até 23/11; uma
+  exportação do painel alimenta igual. Cada importação **grava observação de
+  TODO item** (é isso que reconstrói o histórico) e **publica só o que passa
+  na mesma régua do automático**: desconto ≥ 15% **ou** competitividade ≥ 13.
+  Publicar tudo viraria catálogo, e o canal se chama Baixou.
+  O id sai do próprio link (`meli.la/19YwVEM` → `meli:19YwVEM`) **porque abrir
+  o link daqui seria clique artificial** — causa clássica de estorno de
+  comissão. Mas se o link já estiver em `ofertas.url_afiliado`, usa o
+  `id_externo` de lá: **é o que preserva o histórico dos 357 e faz a queda
+  aparecer já na primeira importação**, e traz a foto junto.
 - **Magalu: parado.** Sem API nem feed público encontrado. Falta o dono
   conferir o portal de parceiros. Quando entrar, precisa de **deploy** do
   worker: `magazineluiza.onelink.me` não está em `DOMINIOS_DE_AFILIADO`.
