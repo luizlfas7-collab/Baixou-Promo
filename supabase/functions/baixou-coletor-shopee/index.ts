@@ -55,6 +55,31 @@ const CODIGOS_QUE_PASSAM_SOZINHOS = new Set(["shopee_10000"])
 const ESPERAS_DA_RETENTATIVA_MS = [500, 1500]
 
 /**
+ * Teto de tempo da RODADA INTEIRA, nao de cada chamada.
+ *
+ * O cron dispara nos minutos 7, 23, 37 e 53 -- de 14 em 14 minutos. Rodada
+ * que passa disso se SOBREPOE a seguinte, e duas rodadas simultaneas dobram a
+ * chamada contra uma API que ja devolve System Error. Ou seja: a sobreposicao
+ * piora exatamente a falha que a retentativa existe para consertar.
+ *
+ * MEDIDO em 72h, depois da v16: a v15 nunca passou de 5 minutos em 136
+ * rodadas; a v16 teve 1 em 150 chegando a 23 MINUTOS. O conserto de ontem
+ * melhorou a MEDIA (112s -> 135s) e piorou a CAUDA, porque cada palavra que
+ * falha passou a poder queimar 3 x 12s de timeout em vez de 2 x 12s. Eu disse
+ * que o custo era zero no caminho que da certo: era verdade para a media, e
+ * eu nao tinha olhado a cauda.
+ *
+ * 9 minutos deixa folga para o laco terminar e a execucao fechar antes do
+ * proximo disparo.
+ *
+ * O prazo NAO mata a rodada: ele desliga a retentativa e, se ainda assim
+ * estourar, para de abrir palavra nova. O que foi lido ate ali vale, e o que
+ * ficou de fora e GRAVADO em palavras_nao_tentadas -- teto que corta calado e
+ * teto que mente, como ja esta escrito em MAX_PALAVRAS_POR_RODADA.
+ */
+const PRAZO_DA_RODADA_MS = 9 * 60 * 1000
+
+/**
  * Quantas paginas de resultado a busca percorre, uma por rodada, girando.
  *
  * ACHADO de 02/12, e e o limite estrutural do coletor inteiro: em 24 horas o
@@ -445,6 +470,9 @@ Deno.serve(async (requisicao: Request) => {
     // sorteio (defeito deles, intermitente), e os dois pedem conserto
     // diferente.
     const palavrasQueFalharam: string[] = []
+    const palavrasNaoTentadas: string[] = []
+    const comecouEm = Date.now()
+    let prazoEstourado = false
 
     // Sem estado guardado: a pagina sai do relogio, em blocos de 15 minutos,
     // que e o passo do cron. Rodada repetida no mesmo bloco le a mesma pagina,
@@ -452,6 +480,15 @@ Deno.serve(async (requisicao: Request) => {
     const pagina = (Math.floor(Date.now() / (15 * 60 * 1000)) % PAGINAS_NA_ROTACAO) + 1
 
     for (const palavra of filtros.palavras) {
+      // Palavra nova so comeca se ainda ha prazo. Parar aqui e o que impede a
+      // rodada de invadir a proxima; o que ficou de fora aparece nos
+      // metadados em vez de sumir.
+      if (Date.now() - comecouEm > PRAZO_DA_RODADA_MS) {
+        prazoEstourado = true
+        palavrasNaoTentadas.push(palavra)
+        continue
+      }
+
       let produtos: ProdutoShopee[] | null = null
       let ultimoCodigo = "desconhecido"
       let ultimaMensagem = ""
@@ -462,6 +499,13 @@ Deno.serve(async (requisicao: Request) => {
       // repetir o mesmo pedido errado nao conserta e so queima chamada.
       for (let tentativa = 0; tentativa <= ESPERAS_DA_RETENTATIVA_MS.length; tentativa += 1) {
         if (tentativa > 0) {
+          // Sem prazo, desiste da RETENTATIVA (nao da palavra): ler uma vez
+          // ainda e ler. Insistir e que custa os 12s de timeout que estouram
+          // a rodada.
+          if (Date.now() - comecouEm > PRAZO_DA_RODADA_MS) {
+            prazoEstourado = true
+            break
+          }
           const espera = ESPERAS_DA_RETENTATIVA_MS[tentativa - 1]
           await new Promise((resolver) => setTimeout(resolver, espera))
         }
@@ -589,6 +633,16 @@ Deno.serve(async (requisicao: Request) => {
     // mesma palavra aqui e o sinal de que o problema e o termo, nao a API.
     if (palavrasQueFalharam.length > 0) {
       metadadosFinais.palavras_que_falharam = palavrasQueFalharam
+    }
+    // Vazio e o normal. Com conteudo, a rodada bateu no teto de tempo: a
+    // leitura ficou incompleta DE PROPOSITO para nao invadir a proxima, e
+    // estes dois campos sao a unica prova disso.
+    if (prazoEstourado) {
+      metadadosFinais.prazo_estourado = true
+      metadadosFinais.segundos_na_rodada = Math.round((Date.now() - comecouEm) / 1000)
+    }
+    if (palavrasNaoTentadas.length > 0) {
+      metadadosFinais.palavras_nao_tentadas = palavrasNaoTentadas
     }
     // Qual pagina esta rodada varreu. Sem isto, "vistos caiu" nao se distingue
     // de "esta pagina tem menos produto", e a rotacao viraria ruido no alarme.

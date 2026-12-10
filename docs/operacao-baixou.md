@@ -1539,3 +1539,63 @@ Eu passei dois dias tratando "a API não entrega preço" como "não existe preç
 **O dono reenquadrou em uma frase.** A pergunta certa não era *como fazer o ML
 devolver preço*, era *de onde mais pode vir um preço que o motor aceite* — e a
 resposta estava no painel que ele abre todo dia.
+
+## 10/12 — o conserto de ontem melhorou a média e piorou a cauda
+
+### O que eu não tinha olhado
+
+Ao entregar a v16 eu escrevi que o custo era "zero no caminho que dá certo".
+Era verdade para a **média**. Eu não tinha olhado a **cauda**.
+
+| | v15 | v16 |
+|---|---|---|
+| rodadas medidas | 136 | 150 |
+| duração média | 112 s | 135 s |
+| **duração máxima** | **148 s** | **1.378 s (23 min)** |
+| rodadas acima de 14 min | **0** | **1** |
+
+A média subiu 20%, o que é o preço previsto da retentativa. O máximo subiu
+**9 vezes**, o que não era previsto por mim: cada palavra que falha passou a
+poder queimar **3 × 12 s** de timeout em vez de 2 × 12 s.
+
+### Por que 23 minutos importa
+
+O cron dispara nos minutos 7, 23, 37 e 53 — de 14 em 14 minutos. Rodada de 23
+minutos **se sobrepõe à seguinte**, e duas rodadas simultâneas dobram a chamada
+contra uma API que já devolve System Error.
+
+Ou seja: a sobreposição **piora exatamente a falha que a retentativa existe
+para consertar.** Uma vez em 150 rodadas é raro, mas é raro e autoalimentado.
+
+### O conserto: prazo da rodada, não da chamada
+
+`PRAZO_DA_RODADA_MS = 9 * 60 * 1000`, na v17. Já existia um limite por
+chamada (12 s); faltava um para a rodada inteira.
+
+O prazo **não mata a rodada**, em dois degraus:
+
+1. estourou o prazo → desliga a **retentativa**, mas ainda lê a palavra uma
+   vez. Ler uma vez ainda é ler; insistir é que custa os 12 s.
+2. continuou estourando → para de **abrir palavra nova**.
+
+O que foi lido até ali vale. E o que ficou de fora é **gravado** em
+`palavras_nao_tentadas`, com `prazo_estourado` e `segundos_na_rodada` ao lado —
+porque teto que corta calado é teto que mente, como já está escrito em
+`MAX_PALAVRAS_POR_RODADA` desde a primeira vez que esse defeito apareceu.
+
+### Medido depois do deploy, 16 rodadas
+
+Duração entre **111 e 162 segundos**. Nenhuma perto dos 9 minutos.
+`prazo_estourado` não disparou nenhuma vez, e `palavras_nao_tentadas` ficou
+vazio em todas.
+
+É o resultado certo: o guarda é para a cauda, não para o dia a dia. Guarda que
+dispara todo dia vira ruído; guarda que nunca pode disparar é pior. Este
+dispara só quando a rodada ameaça invadir a próxima.
+
+### A lição
+
+**Medir a média de um conserto não é medir o conserto.** O ganho morava na
+média e o risco novo morava no máximo, e eu só olhei um dos dois antes de
+dizer que o custo era zero. Daqui em diante, conserto que mexe em tempo de
+execução se mede com média **e** máximo.

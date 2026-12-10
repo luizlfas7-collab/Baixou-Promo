@@ -90,13 +90,24 @@ A sonda também bate em **duas** portas (`acesso_fonte.caminho` e
 `left(content, 300)`, nenhum preço é encontrado nunca, porque preço não mora
 nos primeiros 300 caracteres de resposta nenhuma do ML.
 
-**3. O coletor da Shopee está na v16, com escada de retentativas.**
+**3. O coletor da Shopee está na v17, com escada de retentativas e prazo.**
 
 `ESPERAS_DA_RETENTATIVA_MS = [500, 1500]` — **o tamanho do array é o número de
 retentativas**. Medido em 48h casadas (94 rodadas antes, 97 depois, pressão de
 falha quase igual): leitura perdida caiu de 297 para 186, recuperação de 53,2%
-para 72,7%. Antes de alterar, confira a versão publicada: já houve linha que
-existia só em produção.
+para 72,7%.
+
+`PRAZO_DA_RODADA_MS = 9 min` é o conserto do conserto: a v16 melhorou a média
+(112 s → 135 s) e **piorou a cauda** — uma rodada em 150 chegou a **23
+minutos**, contra máximo de 148 s na v15, porque cada palavra que falha passou
+a poder queimar 3 × 12 s de timeout. Rodada acima de 14 min **se sobrepõe à
+seguinte** e dobra a chamada contra uma API que já devolve System Error, que é
+piorar a falha que a retentativa conserta. O prazo não mata a rodada: desliga a
+retentativa, depois para de abrir palavra nova, e grava
+`palavras_nao_tentadas` + `prazo_estourado` + `segundos_na_rodada`.
+
+Antes de alterar, confira a versão publicada: já houve linha que existia só em
+produção.
 
 ## Estado atual (01/12/2026)
 
