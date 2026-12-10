@@ -55,6 +55,49 @@ pg_cron + pg_net). Sem frontend.
 **Mensagem de commit explica o PORQUÊ, com número.** "Corrige bug" não serve.
 O padrão aqui é: o que foi medido, o que isso provou, o que mudou.
 
+### Armadilhas criadas em 09/12 — leia antes de mexer nestas três coisas
+
+Três alterações desta data **quebram em silêncio** se o outro agente mexer nelas
+sem saber. Elas não parecem armadilha ao ler o código.
+
+**1. `boletim()` agora é um envelope de três linhas sobre `boletim_base()`.**
+
+O corpo com as 13 chaves originais virou `boletim_base()`. `boletim()` só faz:
+
+```sql
+select public.boletim_base(p_horas)
+    || jsonb_build_object('ml_candidatos', public.ml_candidatos(12));
+```
+
+Para **acrescentar uma chave**, acrescente no envelope. **Não reconstrua
+`boletim()` a partir de um `create or replace` com o corpo inteiro** — isso
+apaga o envelope, some com `ml_candidatos` e o relatório diário perde a lista
+do ML sem erro nenhum aparecer. Se precisar mexer nas 13 chaves originais,
+mexa em `boletim_base()`.
+
+**2. `sondar_acesso_ml()` NÃO religa mais com `status = 200`.**
+
+A condição de recuperação é **preço de verdade no corpo**, por
+`ml_preco_no_corpo()`. Isto é deliberado e não é excesso de zelo:
+`GET /products/{cat}` responde **200 sem preço** desde 23/11, então a condição
+antiga religava a fonte, religava o cron e apagava o alarme correto ao ser
+apontada para esse endpoint. **Voltar a condição para `status = 200` é
+recriar uma recuperação falsa**, e recuperação falsa é pior que recuperação
+nenhuma porque destrói o aviso verdadeiro.
+
+A sonda também bate em **duas** portas (`acesso_fonte.caminho` e
+`caminho_secundario`, colunas novas) e lê o corpo **inteiro** — se voltar a
+`left(content, 300)`, nenhum preço é encontrado nunca, porque preço não mora
+nos primeiros 300 caracteres de resposta nenhuma do ML.
+
+**3. O coletor da Shopee está na v16, com escada de retentativas.**
+
+`ESPERAS_DA_RETENTATIVA_MS = [500, 1500]` — **o tamanho do array é o número de
+retentativas**. Medido em 48h casadas (94 rodadas antes, 97 depois, pressão de
+falha quase igual): leitura perdida caiu de 297 para 186, recuperação de 53,2%
+para 72,7%. Antes de alterar, confira a versão publicada: já houve linha que
+existia só em produção.
+
 ## Estado atual (01/12/2026)
 
 - **Mercado Livre: SEM LEITURA, MAS PUBLICANDO.** Em 23/11 17:22 o ML fechou
@@ -183,6 +226,11 @@ O padrão aqui é: o que foi medido, o que isso provou, o que mudou.
   ao lado); `ml_publicar_lote(jsonb)` faz vários sem parar na primeira recusa.
   **Nenhuma preenche o preço "de" sozinha**: o `preco_atual` guardado é de
   23/11 e viraria desconto inventado.
+- **Boletim: 14 chaves.** A 14ª é `ml_candidatos` — produtos de ML com título,
+  foto e link `meli.la` já no banco, esperando só o preço de hoje. Entrou no
+  boletim porque, em 09/12, o ML voltou ao canal pelo caminho manual mas **o
+  dono teve que pedir a lista**; ferramenta que só serve quando ele lembra de
+  pedir é meia ferramenta.
 - **Magalu: parado.** Sem API nem feed público encontrado. Falta o dono
   conferir o portal de parceiros. Quando entrar, precisa de **deploy** do
   worker: `magazineluiza.onelink.me` não está em `DOMINIOS_DE_AFILIADO`.

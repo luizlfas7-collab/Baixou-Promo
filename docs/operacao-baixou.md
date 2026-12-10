@@ -1426,3 +1426,44 @@ Antes de redigir uma pergunta perfeita, conferir se o canal aceita a pergunta.
 Eu escrevi um ticket detalhado, com endpoints, datas e códigos de erro, e ele
 morreu num campo de formulário. **A viabilidade do canal vem antes do conteúdo
 da mensagem** — e teria custado um clique descobrir.
+
+## 09/12 (noite) — a lista do ML deixou de depender de o dono pedir
+
+O ML voltou ao canal em 08/12 pelo caminho manual, e o ciclo foi: eu mandei
+uma lista de 14 produtos, o dono abriu, mandou os preços de hoje, saíram 2
+posts. Funcionou.
+
+**O defeito é que ele teve que pedir.** Ferramenta que só serve quando o dono
+lembra de pedir é meia ferramenta — e contraria tudo o que este projeto faz:
+o boletim escreve sempre, o vigia roda sozinho, a sonda religa sem ninguém
+perceber. A lista do ML estava fora dessa regra por esquecimento meu.
+
+Agora é a **14ª chave do boletim** (`ml_candidatos`), então chega duas vezes
+por dia junto com o resto.
+
+### Por que envelope e não reescrita
+
+`boletim()` tem ~200 linhas e 13 chaves. Acrescentar uma exigiria transcrever o
+corpo inteiro — e transcrição é exatamente onde este projeto já produziu
+defeito silencioso (o `new Set(["10000"])` sem prefixo, que teria feito a
+retentativa nunca disparar, pego por sorte ao copiar para o deploy).
+
+Então o corpo antigo virou `boletim_base()`, intacto, e `boletim()` virou três
+linhas que acrescentam a chave. Risco zero de quebrar o relatório diário ao
+mexer nele.
+
+**A armadilha que isso cria, e está registrada no `AGENTS.md`:** quem for
+acrescentar a próxima chave tem que acrescentar **no envelope**. Reconstruir
+`boletim()` com o corpo inteiro apaga o envelope e a lista do ML some do
+relatório sem erro nenhum aparecer.
+
+### Quantos itens
+
+12. Em 09/12, de 14 enviados: 4 não existiam mais, 6 tinham aumentado, 3
+caíram menos de 5%. **Dois viraram post.** Mandar poucos demais é dar trabalho
+de abrir para não publicar nada.
+
+### A lição
+
+Automatizar o trabalho e deixar o GATILHO manual é automatizar pela metade. O
+dono não deve precisar lembrar que a ferramenta existe.
