@@ -157,6 +157,10 @@ grant execute on function public.ml_ganho_esperado(text) to service_role, authen
 -- A lista de "pronto para link" mostra quanto cada um renderia
 -- ---------------------------------------------------------------------------
 
+-- O tipo de retorno ganha colunas; create or replace nao aceita isso num banco
+-- novo, so no que ja tinha a versao anterior.
+drop function if exists public.ml_prontos_para_link();
+
 create or replace function public.ml_prontos_para_link()
 returns table (
   catalogo text,

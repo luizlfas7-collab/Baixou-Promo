@@ -23,7 +23,10 @@ supabase/
   functions/
     baixou-ml-oauth/   conecta o Mercado Livre e guarda o token no cofre
     baixou-coletor-ml/ observa preço, pontua, enfileira
+    baixou-coletor-shopee/ mesma coisa para a Shopee, gerando link com subids
+    baixou-vigia/      avisa o dono no Telegram privado quando algo para
     baixou-worker/     publica no Telegram
+  tests/               testes SQL de comportamento (rodam em Postgres descartável)
     _compartilhado/    validação do post e allowlist de afiliados
 ```
 
@@ -170,7 +173,10 @@ Nada de segredo neste repositório. O que precisa existir:
 
 - Cofre do banco: `baixou_worker_cron_secret`, `baixou_ml_client_secret`,
   `baixou_ml_access_token`, `baixou_ml_refresh_token`
-- Secrets da Edge Function: `TELEGRAM_BOT_TOKEN`
+- Secrets das Edge Functions: `TELEGRAM_BOT_TOKEN`; para a Shopee,
+  `SHOPEE_AFFILIATE_APP_ID` e `SHOPEE_AFFILIATE_APP_SECRET`; para o vigia,
+  `TELEGRAM_ADMIN_CHAT_ID` (o chat privado do dono com o bot — mande `/start`
+  ao bot antes, senão o Telegram recusa a mensagem)
 
 `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` são injetados pelo Supabase.
 
@@ -182,3 +188,125 @@ ela, o ML não emite refresh e a automação morreria a cada 6 horas.
 
 Redirect: a própria URL da Edge Function `baixou-ml-oauth`. Não é preciso
 domínio próprio.
+
+
+## Shopee
+
+`baixou-coletor-shopee` segue o mesmo desenho do coletor do Mercado Livre:
+observa, mede, pontua e só então gasta uma chamada de link. A fonte
+`shopee_open_api` nasce **desabilitada**; a configuração mora em
+`fontes.configuracao`.
+
+```
+palavras-chave ─▶ productOfferV2 ─▶ porta de entrada (nota, vendas, preço, comissão ≥ piso)
+        ─▶ registrar_oferta_na_raia (só observa, grava histórico)
+        ─▶ vantagem_de_preco  ─▶ nota própria ─▶ ordena por preço × comissão
+        ─▶ generateShortLink com subids ─▶ validação do payload ─▶ fila
+```
+
+**Dois modos**, em `configuracao.modo`:
+
+| Modo | Publica quando | Raia | Observação |
+|---|---|---|---|
+| `vantagem` (padrão) | o preço está abaixo da própria referência do Baixou (competitividade ≥ 13) | `confiavel` | mantém a promessa do canal; exige dias de histórico por produto |
+| `qualidade` | nota e volume de vendas passam, sem afirmar queda | `rapida` | mais volume; só enfileira com `raia_rapida_ativa = true` |
+
+Escolhas que explicam o resto:
+
+- **Comissão ordena, nunca corta.** O corte antigo de 5% saiu da configuração.
+  Resta um piso de 1% só para não gastar link em produto que não paga.
+- **Faixa de preço é recusada no modo `vantagem`.** Produto com variações tem
+  menor preço que muda quando a variação mais barata esgota, e isso fabricaria
+  "queda" do nada. `aceita_preco_com_variacao: true` libera, sob seu risco.
+- **Nota própria da Shopee** (`pontuacao_minima`, padrão 75). O corte global de
+  88 foi calibrado para os sinais do Mercado Livre; a nota é remapeada para a
+  escala global sem premiar quem está abaixo do corte da fonte.
+- **Nenhum "de R$", percentual ou urgência.** A Shopee não entrega histórico
+  próprio; só o que o banco observou pode virar afirmação, e só quando a
+  competitividade comprova.
+
+### Ativar (nesta ordem)
+
+```bash
+# 1. aplicar a migration 20260903000000 no projeto `baixou`
+# 2. guardar as credenciais
+supabase secrets set SHOPEE_AFFILIATE_APP_ID=... SHOPEE_AFFILIATE_APP_SECRET=...
+# 3. publicar as functions
+supabase functions deploy baixou-coletor-shopee --no-verify-jwt
+supabase functions deploy baixou-vigia --no-verify-jwt
+```
+
+```sql
+-- 4. ensaio: observa e relata, nunca gera link nem enfileira
+update public.fontes set habilitada = true where slug = 'shopee_open_api';
+select public.disparar_funcao('baixou-coletor-shopee');
+select * from public.execucoes order by id desc limit 3;   -- confira `metadados.motivos`
+
+-- 5. só depois de ver o ensaio coerente, agendar (a trava de emergência segue sendo o freio)
+select cron.schedule('baixou-coletor-shopee', '*/10 * * * *', $$select public.disparar_funcao('baixou-coletor-shopee')$$);
+select cron.schedule('baixou-vigia',          '*/10 * * * *', $$select public.disparar_funcao('baixou-vigia')$$);
+```
+
+Com `trava_emergencia = true` o coletor da Shopee, como o do Mercado Livre,
+observa e forma histórico mas não enfileira.
+
+> **Validar no primeiro ensaio.** Os nomes de campos do GraphQL
+> (`productOfferV2`, `generateShortLink`, `subIds`), os códigos de erro
+> `10020`/`10030` e o formato de `shopType` foram escritos a partir da
+> documentação e das notas do Radar Rota, **sem acesso à API real**. Se o
+> ensaio devolver `busca_*` em `motivos`, o ajuste é em `shopee.ts` e os testes
+> mostram onde.
+
+## Atribuição: saber o que rende
+
+O Baixou publicou 24 posts em 7 dias e teve 3 cliques. Volume sem medida é
+aposta, então cada link da Shopee sai com subids — `bx-<categoria>-<raia>-o<id>`
+— guardados em `atribuicoes_de_link`.
+
+O Telegram não mostra venda; o painel de afiliados da Shopee mostra. Exporte o
+relatório, cole as linhas e peça o resultado:
+
+```sql
+select public.ganhos_importar('shopee', '[
+  {"chave_utm":"bx-fonedeouvido-confiavel-o12","periodo":"2026-09-10",
+   "cliques":14,"pedidos":2,"comissao":9.50}
+]'::jsonb);
+
+select * from public.relatorio_de_retorno(30);   -- comissão por post, por categoria e raia
+```
+
+`relatorio_de_retorno` mede **comissão por post**, não comissão total: categoria
+com 40 posts parece melhor que uma com 5 só por ter mais chances. Reimportar o
+mesmo período substitui, não soma. `sem_link_correspondente` na resposta indica
+chave digitada errada ou venda de link que o robô não gerou.
+
+> A chave de junção assume que o relatório da Shopee mostra os subids unidos por
+> `-`. Confirme com o primeiro relatório real; se o formato for outro, só a
+> chave colada muda — a tabela não.
+
+## Vigia
+
+`saude_da_coleta()` só responde quando alguém pergunta. `baixou-vigia` pergunta
+sozinho a cada 10 min e avisa no Telegram privado:
+
+- `coleta_muda` — coleta ligada e nenhuma rodada há mais de 20 min;
+- `fila_parada` — robô ligado, trava solta e item pronto há mais de 30 min sem sair.
+
+Cada problema avisa uma vez, repete a cada 6 horas se persistir e avisa de novo
+quando se resolve. O banco decide **quando** avisar (`vigia_avaliar`); a função
+só entrega e confirma depois que o Telegram aceitou — se o envio falhar, o aviso
+volta na próxima rodada. Coleta desligada de propósito não é incidente.
+
+## Testes
+
+```bash
+deno test supabase/functions/                      # cliente, pontuação, rodada, vigia
+deno check supabase/functions/*/index.ts
+
+# SQL: num Postgres descartável, com as migrations aplicadas em ordem
+psql -v ON_ERROR_STOP=1 -f supabase/tests/004_shopee_atribuicao_e_vigia.sql
+```
+
+Os testes de rodada usam banco e Shopee simulados: nada toca rede, Telegram ou
+Supabase. O teste SQL foi executado contra Postgres 16 com stubs de
+`vault`, `pg_cron` e `pg_net`.
